@@ -1156,7 +1156,7 @@ function rpc(method, params = {}, timeoutMs = 120000) {
     if (!sendRelayRPC({ type: "client_message", streamId: String(id), message: { id, method, params } })) {
       clearTimeout(timer);
       state.pending.delete(id);
-      reject(new Error("???????"));
+      reject(new Error("加密连接暂不可用，请重新连接设备。"));
     }
   });
 }
@@ -1210,7 +1210,7 @@ function clientSocketURL() {
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   return url;
 }
-const secureRelayModule = () => import("./secure-relay.js?v=20261125-2");
+const secureRelayModule = () => import("./secure-relay.js?v=20261126-1");
 function connect({ reconnect = false } = {}) {
   if (state.backgroundSuspended && document.visibilityState === "hidden") return;
   state.backgroundSuspended = false;
@@ -4061,7 +4061,7 @@ $("pair-form").onsubmit = async (event) => {
     resetView();
     connect();
     $("pair-dialog").close();
-    toast(`已配对 ${result.agent.serverName}`);
+    toast(`配对成功：${result.agent.serverName}`);
     if (old) {
       clearImageScope(old);
       api("/api/v1/client/revoke", {}, old.token).catch(() => {});

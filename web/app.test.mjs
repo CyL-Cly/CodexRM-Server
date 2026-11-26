@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 const fixtureRoute = "route_01234567-89ab-cdef-0123-456789abcdef";
 const fixtureCode = `rm2.${fixtureRoute}.${"A".repeat(43)}`;
 
-function loadApp(storage = new Map(), hash = "", { hidden = false, webgl = null, navigator = {} } = {}) {
+function loadApp(storage = new Map(), hash = "", { hidden = false, webgl = null, navigator = {}, serverName = "Computer" } = {}) {
   class Element {
     constructor(tagName = "div") {
       this.tagName = tagName.toUpperCase();
@@ -83,7 +83,7 @@ function loadApp(storage = new Map(), hash = "", { hidden = false, webgl = null,
     fetch: async (path, options) => {
       if (path === "/api/v2/client/route") claims.push(JSON.parse(options.body));
       if (path === "/api/v1/client/profile") profiles.push({ ...JSON.parse(options.body), authorization: options.headers.Authorization });
-      return { ok: true, status: 200, json: async () => ({ token: "token", agent: { agentId: "device", serverName: "Computer" } }) };
+      return { ok: true, status: 200, json: async () => ({ token: "token", agent: { agentId: "device", serverName } }) };
     },
     Option: class extends Element { constructor(label, value) { super("option"); this.textContent = label; this.value = value; } },
     setTimeout: (callback, delay = 0) => { const id = ++nextTimer; timers.set(id, { callback, delay, deadline: timerNow + delay }); return id; },
@@ -991,8 +991,10 @@ test("a page opened in the background also disconnects after five seconds", () =
   assert.equal(sockets.length, 2);
 });
 
-test("pairing links claim the code once and remove it from the address", async () => {
-  const { app, claims, history } = loadApp(new Map(), `#view=welcome&pair=${fixtureCode}`);
+test("pairing links claim the code once and display the Chinese success message", async () => {
+  const { app, claims, history, elements } = loadApp(new Map(), `#view=welcome&pair=${fixtureCode}`, {
+    serverName: "测试电脑",
+  });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(claims.length, 1);
   assert.equal(claims[0].route, fixtureRoute);
@@ -1000,6 +1002,20 @@ test("pairing links claim the code once and remove it from the address", async (
   assert.equal(app.state.devices[0].secureKey, "device-key");
   assert.equal(app.state.devices[0].token, "token");
   assert.equal(history.url, "/?keep=1#view=welcome");
+  assert.equal(elements.get("toast").textContent, "配对成功：测试电脑");
+});
+
+test("post-pairing initialization shows a readable error when the secure channel cannot send", async () => {
+  const { app, elements } = newThreadApp();
+  app.state.devices[0].secureKey = "device-key";
+  app.state.socket = { readyState: 1 };
+  app.state.secureRelay = { send: () => false };
+
+  await app.bootstrap(app.state.generation);
+
+  assert.equal(elements.get("toast").textContent, "加密连接暂不可用，请重新连接设备。");
+  assert.equal(app.state.pending.size, 0);
+  assert.equal(app.state.loaded, false);
 });
 
 test("pairing dialog click handlers do not use the event as a pair code", () => {
