@@ -737,6 +737,44 @@ function connectionApp(options = {}) {
   return { ...harness, sockets, tick };
 }
 
+test("a secure module loaded before the socket opens still bootstraps and renders conversations", async () => {
+  const { app, context, elements, sockets } = connectionApp();
+  const calls = [];
+  let initializedAt;
+  context.bootstrap = app.bootstrap;
+  app.state.devices[0].secureKey = "device-key";
+  const replies = {
+    "codexrm/info": { name: "测试电脑", cwd: "/project", workspaces: false },
+    "thread/list": { data: [{ id: "existing-thread", name: "已有对话", cwd: "/project" }], nextCursor: null },
+    "model/list": { data: [] },
+  };
+  context.testSecureRelay.connectSecure = (socket, _client, _key, { onReady, onMessage }) => {
+    initializedAt = socket.readyState;
+    return {
+      consume() { onReady(); },
+      send({ message: { id, method } }) {
+        calls.push(method);
+        queueMicrotask(() => onMessage({ type: "server_message", message: { id, result: replies[method] } }));
+        return true;
+      },
+    };
+  };
+
+  app.connect();
+  await flush();
+  assert.equal(initializedAt, 0, "module loads while the WebSocket is still connecting");
+  const socket = sockets.at(-1);
+  socket.open();
+  socket.receive({ type: "welcome", status: "connected" });
+  await flush();
+
+  assert.ok(calls.includes("thread/list"), "authenticated connection must send the conversation list request");
+  assert.equal(app.state.loaded, true);
+  assert.equal(app.state.threads[0]?.id, "existing-thread");
+  const workspace = elements.get("workspaces").children[0];
+  assert.equal(workspace.children[1].children[0].dataset.threadId, "existing-thread");
+});
+
 test("foreground reconnect keeps a spinner until the device returns, then shows one success toast", async () => {
   const { app, elements, document, documentListeners, windowListeners, sockets, timers, tick } = connectionApp();
   const first = sockets[0];

@@ -1210,7 +1210,7 @@ function clientSocketURL() {
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   return url;
 }
-const secureRelayModule = () => import("./secure-relay.js?v=20261126-1");
+const secureRelayModule = () => import("./secure-relay.js?v=20261126-2");
 function connect({ reconnect = false } = {}) {
   if (state.backgroundSuspended && document.visibilityState === "hidden") return;
   state.backgroundSuspended = false;
@@ -1293,11 +1293,15 @@ function connect({ reconnect = false } = {}) {
   };
   const secure = device.secureKey ? secureRelayModule().then(({ connectSecure }) => {
     const channel = connectSecure(socket, device.clientId, device.secureKey, {
-      onReady: () => onEnvelope({ type: "welcome", status: "connected", fileTransferDirectOnly: true }),
+      onReady: () => {
+        if (!isCurrent()) return;
+        // Bootstrap sends RPCs immediately; install the authenticated channel first.
+        state.secureRelay = channel;
+        onEnvelope({ type: "welcome", status: "connected", fileTransferDirectOnly: true });
+      },
       onMessage: onEnvelope,
       onFailure: () => { if (isCurrent()) socket.close(); },
     });
-    if (isCurrent()) state.secureRelay = channel;
     return channel;
   }) : null;
   secure?.catch(() => { if (isCurrent()) socket.close(); });
