@@ -19,15 +19,16 @@ import (
 const smallDirectPayload = 1024
 
 type Link struct {
-	lan    bool
-	ipv6   bool
-	path   PathInfo
-	stream *quic.Stream
-	conn   *quic.Conn
-	udp    *net.UDPConn
-	trans  *quic.Transport
-	once   sync.Once
-	frame  [4 + smallDirectPayload]byte // owned by the serialized writer
+	lan          bool
+	ipv6         bool
+	path         PathInfo
+	stream       *quic.Stream
+	conn         *quic.Conn
+	udp          *net.UDPConn
+	trans        *quic.Transport
+	once         sync.Once
+	sharedSocket bool
+	frame        [4 + smallDirectPayload]byte // owned by the serialized writer
 
 	statsMu sync.Mutex
 	stats   FallbackStats
@@ -39,6 +40,8 @@ type FallbackStats struct {
 	ManualRelaySwitches int
 	LastReason          string
 }
+
+func (l *Link) RemoteAddr() net.Addr { return l.conn.RemoteAddr() }
 
 func (l *Link) IsLAN() bool    { return l.lan }
 func (l *Link) IsIPv6() bool   { return l.ipv6 }
@@ -177,7 +180,9 @@ func (l *Link) noteFallback(auto bool, reason string) {
 func (l *Link) Close() {
 	l.once.Do(func() {
 		_ = l.conn.CloseWithError(0, "")
-		_ = l.trans.Close()
-		_ = l.udp.Close()
+		if !l.sharedSocket {
+			_ = l.trans.Close()
+			_ = l.udp.Close()
+		}
 	})
 }
