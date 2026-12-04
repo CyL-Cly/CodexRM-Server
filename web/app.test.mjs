@@ -118,7 +118,7 @@ function loadApp(storage = new Map(), hash = "", { hidden = false, webgl = null,
   return { context, elements, claims, profiles, contextRequests, history, document, documentListeners, windowListeners, timers,
     advance,
     profile: vm.runInContext("({browserClientProfile, syncClientProfile})", context),
-    app: vm.runInContext("({state, workspaceGroups, renderThreads, renderWorkspacePath, setHome, displayedTurnStatus, loadThreads, onEvent, renderApprovals, sandboxPolicy, answerRequest, newChat, selectWorkspace, restoreDraft, resizePrompt, submit, stopTurn, acceptMessageQueue, loadMessageQueue, connect, disconnectSocket, toast, loadModels, selectThreadModel, selectedModel, threadProviderId, modelKey, turnParams, makeOutboxEntry, stageOutbox, bindOutbox, clearOutbox, syncOutbox, keepOutboxDraft, renderPersistentNotice, addAttachments, currentAttachments, userContent, messageInput, readAttachment, itemHTML, groupOperationItems, operationGroupHTML, rememberDisclosure, disclosureOpen, renderMessages, requestThreadDeletion, archiveThread, openThread, olderTurns, scheduleSnapshot, bootstrap, resetView, selectDevice, settings, updateAgent, createDeviceButton})", context) };
+    app: vm.runInContext("({state, workspaceGroups, renderThreads, renderWorkspacePath, setHome, displayedTurnStatus, loadThreads, onEvent, renderApprovals, sandboxPolicy, answerRequest, newChat, selectWorkspace, restoreDraft, resizePrompt, submit, stopTurn, acceptMessageQueue, loadMessageQueue, connect, disconnectSocket, toast, loadModels, selectThreadModel, selectedModel, threadProviderId, modelKey, turnParams, makeOutboxEntry, stageOutbox, bindOutbox, clearOutbox, syncOutbox, keepOutboxDraft, renderPersistentNotice, addAttachments, currentAttachments, userContent, messageInput, readAttachment, itemHTML, groupOperationItems, operationGroupHTML, rememberDisclosure, disclosureOpen, renderMessages, requestThreadDeletion, archiveThread, openThread, olderTurns, scheduleSnapshot, bootstrap, resetView, selectDevice, settings, updateAgent, closeCodexDesktop, createDeviceButton})", context) };
 }
 
 const deferred = () => {
@@ -323,6 +323,63 @@ test("mobile device settings show the Agent version and request a remote update"
   await app.updateAgent();
   assert.equal(method, "codexrm/update");
   assert.equal(elements.get("update-agent").disabled, false);
+});
+
+test("remote desktop close is capability-gated and requires confirmation", async () => {
+  const { app, context, elements } = newThreadApp();
+  const button = elements.get("close-codex-desktop");
+  app.settings();
+  assert.equal(button.hidden, true);
+  app.state.info.closeCodexDesktop = true;
+  app.settings();
+  assert.equal(button.hidden, false);
+  let calls = 0;
+  const response = deferred();
+  context.rpc = (name, params, timeout) => {
+    assert.equal(name, "codexrm/desktop/close");
+    assert.equal(JSON.stringify(params), "{}");
+    assert.equal(timeout, 15000);
+    calls++;
+    return response.promise;
+  };
+  context.window.confirm = () => false;
+  await button.onclick();
+  assert.equal(calls, 0);
+  context.window.confirm = (message) => {
+    assert.match(message, /任务可能会中断/);
+    return true;
+  };
+  const pending = button.onclick();
+  assert.equal(button.disabled, true);
+  await button.onclick();
+  assert.equal(calls, 1);
+  response.resolve({ closed: false });
+  await pending;
+  assert.equal(button.disabled, false);
+  app.state.online = false;
+  app.settings();
+  assert.equal(button.hidden, true);
+  await button.onclick();
+  assert.equal(calls, 1);
+});
+
+test("closing desktop Codex from a read-only conversation reopens it without sending a message", async () => {
+  const { app, context, elements } = newThreadApp();
+  const thread = { id: "occupied", cwd: "/project", turns: [] };
+  app.state.info.closeCodexDesktop = true;
+  Object.assign(app.state, { readOnly: true, current: thread });
+  app.renderMessages();
+  assert.match(elements.get("messages").innerHTML, /id="close-codex-from-thread"/);
+  const calls = [];
+  context.window.confirm = () => true;
+  context.rpc = async (method) => {
+    calls.push(method);
+    return method === "codexrm/desktop/close" ? { closed: true } : { thread };
+  };
+  await app.closeCodexDesktop();
+  assert.deepEqual(calls, ["codexrm/desktop/close", "thread/resume"]);
+  assert.equal(app.state.current.id, thread.id);
+  assert.equal(app.state.readOnly, false);
 });
 
 function rendererContext(renderer = gpuRenderer) {

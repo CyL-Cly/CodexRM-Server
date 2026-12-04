@@ -1210,7 +1210,7 @@ function clientSocketURL() {
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   return url;
 }
-const secureRelayModule = () => import("./secure-relay.js?v=20261126-2");
+const secureRelayModule = () => import("./secure-relay.js?v=20261204-1");
 function connect({ reconnect = false } = {}) {
   if (state.backgroundSuspended && document.visibilityState === "hidden") return;
   state.backgroundSuspended = false;
@@ -3112,6 +3112,7 @@ function renderMessages() {
     !!state.historyCursor,
     state.readOnly,
     state.detached,
+    canCloseCodexDesktop(),
     state.turns.map((turn) => [
       (turn.items || []).map((item) => [
         item.id,
@@ -3159,7 +3160,9 @@ function renderMessages() {
     : "";
   if (state.readOnly)
     html +=
-      '<div class="turn-status">此会话由桌面客户端管理，自动同步已保存的消息。结束原会话后可重新打开继续。</div>';
+      '<div class="turn-status">此会话由另一个 Codex 实例占用，自动同步已保存的消息。结束原会话后可重新打开继续。' +
+      (canCloseCodexDesktop() ? ' <button class="text-button" id="close-codex-from-thread" data-focus-id="close-codex-from-thread">关闭桌面 Codex</button>' : '') +
+      '</div>';
   else if (state.detached)
     html += '<div class="turn-status">会话已分离，正在自动同步最新状态。</div>';
   const rendered = new Map();
@@ -3220,6 +3223,10 @@ $("messages").addEventListener("click", async (event) => {
       link.click();
     } catch (error) { showError(error); }
     finally { attachmentButton.disabled = false; }
+    return;
+  }
+  if (event.target.closest("#close-codex-from-thread")) {
+    await closeCodexDesktop();
     return;
   }
   if (event.target.closest("#older-turns")) {
@@ -4013,11 +4020,49 @@ function settings() {
     ? `${d.agent.serverName} · ${d.agent.os} ${d.agent.arch}${version ? ` · 电脑 Agent v${version}` : " · 电脑 Agent 版本未知"}${state.info ? ` · ${state.info.transport}` : ""}`
     : "尚未选择设备";
   $("disconnect").hidden = !d;
+  $("close-codex-desktop").hidden = !canCloseCodexDesktop();
   const remoteUpdate = Boolean(d && state.online && state.info?.remoteUpdate);
   $("update-agent").hidden = !remoteUpdate;
   $("update-agent-help").hidden = !remoteUpdate;
   $("settings-dialog").showModal();
 }
+function canCloseCodexDesktop() {
+  return Boolean(currentDevice() && state.online && state.info?.closeCodexDesktop);
+}
+let closingCodexDesktop = false;
+async function closeCodexDesktop() {
+  if (closingCodexDesktop || !canCloseCodexDesktop()) return;
+  const device = currentDevice();
+  const generation = state.generation;
+  const thread = state.readOnly ? state.current?.id : null;
+  const name = device.agent.serverName || "当前电脑";
+  if (!window.confirm(`关闭「${name}」上的 Codex 桌面版？桌面版正在运行的任务可能会中断，CodexRM Agent 会继续运行。`)) return;
+  closingCodexDesktop = true;
+  const button = $("close-codex-desktop");
+  button.disabled = true;
+  try {
+    const result = await rpc("codexrm/desktop/close", {}, 15000);
+    if (state.generation !== generation || currentDevice() !== device) return;
+    if (!result.closed) {
+      toast("未找到可关闭的桌面 Codex 窗口；如仍在后台，请在电脑上退出");
+      return;
+    }
+    toast("桌面 Codex 已退出");
+    // Reopen the same read-only conversation, but never resend its draft.
+    if (thread && state.readOnly && state.current?.id === thread && !state.loading) {
+      await openThread(thread, true);
+    }
+  } catch (error) {
+    if (state.generation === generation && currentDevice() === device) {
+      if (error.uncertain) toast("无法确认桌面 Codex 是否已退出，请在电脑上检查");
+      else showError(error);
+    }
+  } finally {
+    closingCodexDesktop = false;
+    button.disabled = false;
+  }
+}
+$("close-codex-desktop").onclick = closeCodexDesktop;
 async function updateAgent() {
   if (!state.online || !state.info?.remoteUpdate) return toast("电脑 Agent 离线或不支持远程更新");
   if (!window.confirm("检查并更新电脑 Agent 吗？更新会在当前任务和排队消息结束后安装，随后电脑 Agent 会自动重启。")) return;
