@@ -1,7 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const paths = {
   menu: "M4 8h16M4 16h10",
-  "arrow-left": "M20 12H4m6-6-6 6 6 6",
   "more-vertical": "M12 5h.01M12 12h.01M12 19h.01",
   chat: "M20.8 11.6a8.6 8.6 0 0 1-8.8 8.5 9 9 0 0 1-3.7-.8l-5 1.3 1.4-4.6a8.2 8.2 0 0 1-1.4-4.4A8.5 8.5 0 0 1 12 3.2a8.5 8.5 0 0 1 8.8 8.4Z",
   send: "M21 3 14 21l-3.4-7.6L3 10.2 21 3Zm0 0L10.6 13.4",
@@ -1216,7 +1215,7 @@ function clientSocketURL() {
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   return url;
 }
-const secureRelayModule = () => import("./secure-relay.js?v=20261205-2");
+const secureRelayModule = () => import("./secure-relay.js?v=20261205-3");
 function connect({ reconnect = false } = {}) {
   if (state.backgroundSuspended && document.visibilityState === "hidden") return;
   state.backgroundSuspended = false;
@@ -1917,7 +1916,6 @@ function renderThreadTitle() {
   $("header-title").hidden = !home;
   $("header-subtitle").hidden = home || !$("title-rename-form").hidden;
   $("header-avatar").innerHTML = icon(home ? "terminal" : "chat");
-  $("toggle-sidebar").innerHTML = icon(home ? "menu" : "arrow-left");
   $("header-subtitle").textContent = text;
   $("header-subtitle").title = home ? "" : "点击重命名会话";
   $("header-subtitle").setAttribute("aria-label", home ? "新会话" : `重命名会话：${text}`);

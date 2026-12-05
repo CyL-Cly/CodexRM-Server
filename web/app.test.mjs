@@ -1500,6 +1500,30 @@ test("header overflow keeps home actions available and hands off to the existing
   assert.equal(elements.get("header-title").hidden, false);
 });
 
+test("topbar keeps the sidebar menu icon on home and in a conversation", () => {
+  const { app, context, elements, document } = loadApp();
+  const html = readFileSync(new URL("index.html", import.meta.url), "utf8");
+  const buttonIcon = html.match(/<button\b[^>]*\bid="toggle-sidebar"[^>]*\bdata-icon="([^"]+)"/);
+  assert.equal(buttonIcon?.[1], "menu");
+  const button = elements.get("toggle-sidebar");
+  // The DOM double does not hydrate icons from static markup.
+  const menuIcon = vm.runInContext('icon("menu")', context);
+  button.innerHTML = menuIcon;
+  app.setHome(true);
+  assert.equal(button.innerHTML, menuIcon);
+  app.state.current = { id: "thread", name: "Conversation" };
+  app.setHome(false);
+  assert.equal(button.innerHTML, menuIcon);
+  context.matchMedia = () => ({ matches: true });
+  button.onclick();
+  assert.equal(document.body.classList.contains("sidebar-open"), true);
+  assert.equal(button.getAttribute("aria-expanded"), "true");
+  assert.equal(app.state.current.id, "thread");
+  button.onclick();
+  assert.equal(document.body.classList.contains("sidebar-open"), false);
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+});
+
 test("conversation title edits inline and retains the dialog rename entry", async () => {
   const { app, context, elements } = loadApp();
   app.state.current = { id: "thread", name: "旧标题", cwd: "/project" };
