@@ -142,7 +142,7 @@ test("home uses a task-focused hero and live device/workspace context", () => {
   app.state.info.cwd = "E:\\repo\\CodexRM";
   app.state.info.os = "windows";
   app.renderWorkspacePath();
-  assert.match(readFileSync(new URL("index.html", import.meta.url), "utf8"), /<h1 id="welcome-title">要构建什么？<\/h1>/);
+  assert.match(readFileSync(new URL("index.html", import.meta.url), "utf8"), /<h1 id="welcome-title">接下来做什么？<\/h1>/);
   assert.equal(elements.get("welcome-description").textContent, "在 CodexRM 中开始，任务由 Workstation 执行。");
   app.state.browserOnline = false;
   app.renderWorkspacePath();
@@ -1473,13 +1473,40 @@ test("streaming lifecycle is announced once without flooding the message log", (
   assert.match(elements.get("turn-status").textContent, /失败：boom/);
 });
 
+test("header overflow keeps home actions available and hands off to the existing dialogs", () => {
+  const { app, document, elements } = loadApp();
+  const trigger = elements.get("header-more");
+  const menu = elements.get("header-actions-dialog");
+  assert.equal(elements.get("thread-actions").hidden, true);
+  trigger.onclick();
+  assert.equal(menu.open, true);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  elements.get("header-device").onclick();
+  assert.equal(menu.open, false);
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+  assert.equal(elements.get("device-dialog").open, true);
+  elements.get("device-dialog").close();
+  trigger.onclick();
+  elements.get("header-theme").onclick();
+  assert.equal(document.documentElement.dataset.theme, "light");
+  assert.equal(menu.open, false);
+  app.state.current = { id: "thread", name: "远程工作区" };
+  app.setHome(false);
+  assert.equal(elements.get("thread-actions").hidden, false);
+  trigger.onclick();
+  elements.get("header-new-chat").onclick();
+  assert.equal(menu.open, false);
+  assert.equal(app.state.current, null);
+  assert.equal(elements.get("header-title").hidden, false);
+});
+
 test("conversation title edits inline and retains the dialog rename entry", async () => {
   const { app, context, elements } = loadApp();
   app.state.current = { id: "thread", name: "旧标题", cwd: "/project" };
   app.state.threads = [{ ...app.state.current }];
   app.setHome(false);
   assert.equal(elements.get("header-title").hidden, true);
-  assert.equal(elements.get("header-divider").hidden, true);
+  assert.equal(elements.get("header-subtitle").hidden, false);
   const calls = [];
   context.rpc = async (method, params) => {
     calls.push({ method, params });

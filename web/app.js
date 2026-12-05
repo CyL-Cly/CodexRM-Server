@@ -1,5 +1,11 @@
 const $ = (id) => document.getElementById(id);
 const paths = {
+  menu: "M4 8h16M4 16h10",
+  "arrow-left": "M20 12H4m6-6-6 6 6 6",
+  "more-vertical": "M12 5h.01M12 12h.01M12 19h.01",
+  chat: "M20.8 11.6a8.6 8.6 0 0 1-8.8 8.5 9 9 0 0 1-3.7-.8l-5 1.3 1.4-4.6a8.2 8.2 0 0 1-1.4-4.4A8.5 8.5 0 0 1 12 3.2a8.5 8.5 0 0 1 8.8 8.4Z",
+  send: "M21 3 14 21l-3.4-7.6L3 10.2 21 3Zm0 0L10.6 13.4",
+  moon: "M20.9 13.35A8.9 8.9 0 0 1 10.65 3.1a9 9 0 1 0 10.25 10.25Z",
   terminal: "m5 6 6 6-6 6m9 0h5",
   edit: "M12 20H4v-8M14 4l6 6M8 16l2-6L18 2l4 4-8 8z",
   search: "m16 16 5 5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
@@ -1210,7 +1216,7 @@ function clientSocketURL() {
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   return url;
 }
-const secureRelayModule = () => import("./secure-relay.js?v=20261204-1");
+const secureRelayModule = () => import("./secure-relay.js?v=20261205-2");
 function connect({ reconnect = false } = {}) {
   if (state.backgroundSuspended && document.visibilityState === "hidden") return;
   state.backgroundSuspended = false;
@@ -1488,6 +1494,11 @@ function renderComposerControls() {
   $("steer").disabled = cannotSend || !hasText;
   $("composer-hint").textContent = providerUnavailable ? providerSwitchHint : running ? "Enter 排队 · Ctrl / ⌘ Enter 插队 · Shift Enter 换行" : "Enter 发送 · Shift Enter 换行";
   $("thread-actions").hidden = !state.current;
+  const connected = state.online && state.browserOnline;
+  const status = connected
+    ? (running ? "Codex 正在处理…" : state.loaded ? "设备在线" : "正在同步…")
+    : (currentDevice() || !state.browserOnline ? $("connection-label").textContent : "尚未连接设备");
+  $("header-status").textContent = status;
   $("activity").hidden = !running;
   $("activity-text").textContent = state.online
     ? "Codex 正在处理"
@@ -1898,15 +1909,16 @@ function cancelTitleEdit() {
   titleEditSaving = false;
   $("title-rename-form").hidden = true;
   $("title-rename-input").disabled = false;
-  $("header-subtitle").hidden = false;
+  $("header-subtitle").hidden = !state.current;
 }
 function renderThreadTitle() {
   const home = !state.current;
   const text = home ? "新会话" : title(state.current);
   $("header-title").hidden = !home;
-  $("header-divider").hidden = !home;
+  $("header-subtitle").hidden = home || !$("title-rename-form").hidden;
+  $("header-avatar").innerHTML = icon(home ? "terminal" : "chat");
+  $("toggle-sidebar").innerHTML = icon(home ? "menu" : "arrow-left");
   $("header-subtitle").textContent = text;
-  $("header-subtitle").disabled = home;
   $("header-subtitle").title = home ? "" : "点击重命名会话";
   $("header-subtitle").setAttribute("aria-label", home ? "新会话" : `重命名会话：${text}`);
 }
@@ -4217,6 +4229,7 @@ $("archive-thread").onclick = async () => {
 };
 $("thread-actions").onclick = () => {
   if (!state.current) return;
+  closeHeaderActions();
   $("thread-name").value = title(state.current);
   $("thread-dialog").showModal();
 };
@@ -4259,7 +4272,18 @@ document.querySelectorAll("dialog").forEach((d) =>
 $("new-chat").onclick = newChat;
 $("add-device").onclick = () => openPair();
 $("connection-button").onclick = openDevicePicker;
-$("android-download").onclick = () => $("android-download-dialog").showModal();
+function closeHeaderActions() {
+  if ($("header-actions-dialog").open) $("header-actions-dialog").close();
+}
+$("header-more").onclick = () => {
+  $("header-actions-dialog").showModal();
+  $("header-more").setAttribute("aria-expanded", "true");
+};
+$("header-actions-dialog").addEventListener("close", () => $("header-more").setAttribute("aria-expanded", "false"));
+$("header-new-chat").onclick = () => { closeHeaderActions(); newChat(); };
+$("header-device").onclick = () => { closeHeaderActions(); openDevicePicker(); };
+$("open-header-settings").onclick = () => { closeHeaderActions(); settings(); };
+$("android-download").onclick = () => { closeHeaderActions(); $("android-download-dialog").showModal(); };
 $("device-pair").onclick = () => {
   $("device-dialog").close();
   openPair();
@@ -4485,17 +4509,20 @@ for (const element of [$("main"), $("sidebar"), $("sidebar-overlay")]) {
     passive: true,
   });
 }
-$("theme-toggle").onclick = () => {
-  document.documentElement.dataset.theme =
-    document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  try {
-    localStorage.setItem(
-      "codexrm.theme",
-      JSON.stringify(document.documentElement.dataset.theme),
-    );
-  } catch {}
-};
-document.documentElement.dataset.theme = readStorage("codexrm.theme", "dark");
+function applyTheme(theme) {
+  const light = theme === "light";
+  document.documentElement.dataset.theme = light ? "light" : "dark";
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", light ? "#e8f1f7" : "#101a27");
+  $("theme-toggle").innerHTML = icon(light ? "moon" : "sun");
+}
+function toggleTheme() {
+  applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+  try { localStorage.setItem("codexrm.theme", JSON.stringify(document.documentElement.dataset.theme)); } catch {}
+}
+$("theme-toggle").onclick = toggleTheme;
+$("header-theme").onclick = () => { closeHeaderActions(); toggleTheme(); };
+applyTheme(readStorage("codexrm.theme", "dark"));
+renderThreadTitle();
 syncSidebarWidth();
 syncSidebarAccessibility();
 document.addEventListener("keydown", (e) => {

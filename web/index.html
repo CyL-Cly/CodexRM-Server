@@ -7,21 +7,21 @@
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#151517" />
+    <meta name="theme-color" content="#101a27" />
     <meta name="application-name" content="CodexRM" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="CodexRM" />
     <title>CodexRM · 远程工作区</title>
-    <link rel="icon" href="/icons/icon.svg?v=20261204-1" type="image/svg+xml" />
-    <link rel="apple-touch-icon" href="/icons/icon-192.png?v=20261204-1" />
-    <link rel="manifest" href="/manifest.webmanifest?v=20261204-1" />
-    <link rel="modulepreload" href="/app.js?v=20261204-1" />
-    <script src="/theme.js?v=20261204-1"></script>
-    <link rel="stylesheet" href="/dsh-theme.css?v=20261204-1" />
-    <link rel="stylesheet" href="/styles.css?v=20261204-1" />
-    <script src="/pwa.js?v=20261204-1" defer></script>
-    <script src="/app.js?v=20261204-1" type="module"></script>
+    <link rel="icon" href="/icons/icon.svg?v=20261205-2" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icons/icon-192.png?v=20261205-2" />
+    <link rel="manifest" href="/manifest.webmanifest?v=20261205-2" />
+    <link rel="modulepreload" href="/app.js?v=20261205-2" />
+    <script src="/theme.js?v=20261205-2"></script>
+    <link rel="stylesheet" href="/dsh-theme.css?v=20261205-2" />
+    <link rel="stylesheet" href="/styles.css?v=20261205-2" />
+    <script src="/pwa.js?v=20261205-2" defer></script>
+    <script src="/app.js?v=20261205-2" type="module"></script>
   </head>
   <body>
     <div id="app">
@@ -133,76 +133,36 @@
       ></button>
       <main id="main" class="main home">
         <header class="topbar">
-          <div class="topbar-title">
-            <button
-              id="toggle-sidebar"
-              class="icon-button"
-              aria-label="切换侧栏"
-              aria-expanded="false"
-              aria-controls="sidebar"
-              data-icon="panel"
-            ></button
-            ><span id="header-title">CodexRM</span
-            ><span id="header-divider" class="slash">/</span
-            ><button
-              id="header-subtitle"
-              class="thread-title"
-              type="button"
-              title="点击重命名会话"
-              disabled
-            >新会话</button
-            ><form id="title-rename-form" class="title-rename-form" hidden>
-              <input
-                id="title-rename-input"
-                aria-label="重命名会话"
-                title="Enter 保存 · Esc 取消"
-                maxlength="150"
-                autocomplete="off"
-                required
-              />
-            </form>
+          <button id="toggle-sidebar" class="icon-button topbar-pill" type="button" aria-label="切换侧栏"
+            aria-expanded="false" aria-controls="sidebar" data-icon="menu"></button>
+          <div class="topbar-title topbar-pill">
+            <span class="header-avatar" id="header-avatar" data-icon="terminal" aria-hidden="true"></span>
+            <div class="header-identity">
+              <span id="header-title">CodexRM</span>
+              <button id="header-subtitle" class="thread-title" type="button" title="点击重命名会话" hidden>新会话</button>
+              <form id="title-rename-form" class="title-rename-form" hidden>
+                <input id="title-rename-input" aria-label="重命名会话" title="Enter 保存 · Esc 取消"
+                  maxlength="150" autocomplete="off" required />
+              </form>
+              <span id="header-status">尚未连接设备</span>
+            </div>
+            <span id="demo-badge" class="demo-badge" hidden>演示模式</span>
           </div>
           <div class="header-actions">
-            <span id="demo-badge" class="demo-badge" hidden>演示模式</span
-            ><button
-              id="connection-button"
-              class="connection-badge"
-              title="选择设备"
-              aria-haspopup="dialog"
-              aria-controls="device-dialog"
-            >
-              <i class="status-dot"></i
-              ><span id="connection-label">连接设备</span
-              ><span data-icon="chevron"></span></button
-            ><button
-              id="android-download"
-              class="icon-button"
-              type="button"
-              aria-label="下载 Android 客户端"
-              title="下载 Android 客户端"
-              aria-haspopup="dialog"
-              aria-controls="android-download-dialog"
-              data-icon="download"
-            ></button
-            ><button
-              id="theme-toggle"
-              class="icon-button"
-              aria-label="切换明暗主题"
-              data-icon="sun"
-            ></button
-            ><button
-              id="thread-actions"
-              class="icon-button"
-              aria-label="会话操作"
-              data-icon="more"
-              hidden
-            ></button>
+            <button id="connection-button" class="connection-badge topbar-pill" type="button" title="选择设备"
+              aria-haspopup="dialog" aria-controls="device-dialog">
+              <i class="status-dot"></i><span id="connection-label">连接设备</span><span data-icon="chevron"></span>
+            </button>
+            <button id="theme-toggle" class="icon-button topbar-pill" type="button"
+              title="切换明暗主题" aria-label="切换明暗主题" data-icon="sun"></button>
+            <button id="header-more" class="icon-button topbar-pill" type="button" aria-label="顶栏更多操作"
+              aria-haspopup="dialog" aria-controls="header-actions-dialog" aria-expanded="false" data-icon="more-vertical"></button>
           </div>
         </header>
         <div class="workspace">
           <div id="scroll-area" class="scroll-area">
             <section id="welcome" class="welcome">
-              <h1 id="welcome-title">要构建什么？</h1>
+              <h1 id="welcome-title">接下来做什么？</h1>
               <p id="welcome-description">
                 连接你的电脑，让 Codex 继续手边的工作。
               </p>
@@ -231,41 +191,40 @@
               ><span id="elapsed"></span>
             </div>
             <form id="composer" class="composer">
-              <div id="attachments" class="attachments" aria-label="待发送附件" aria-live="polite" hidden></div>
-              <input id="file-input" type="file" multiple hidden />
-              <textarea
-                id="prompt"
-                rows="1"
-                placeholder="发送消息，或粘贴图片…"
-                aria-label="消息输入"
-                maxlength="200000"
-              ></textarea>
-              <div id="running-actions" class="running-actions" hidden>
-                <button id="queue-send" type="button" title="当前任务完成后发送（Enter）">排队发送</button>
-                <button id="steer" type="button" title="向当前任务追加指令（Ctrl / ⌘ Enter）">插队发送</button>
-              </div>
               <div class="composer-toolbar">
-                <button id="attach-files" class="icon-button attach-button" type="button" aria-label="添加文件或图片" title="添加文件或图片" data-icon="attach" disabled></button>
                 <div class="composer-options">
+                  <button id="permission-trigger" class="permission-trigger" type="button" title="访问权限与审批设置"><span data-icon="lock"></span><span id="permission-label">完整访问</span><span data-icon="chevron"></span></button>
                   <button id="model-trigger" class="model-trigger" type="button" aria-label="选择供应商与模型" aria-haspopup="dialog" aria-controls="model-menu" aria-expanded="false" disabled><span data-icon="spark"></span><span id="model-label">选择模型</span><span id="model-effort-label"></span><span data-icon="chevron"></span></button>
                   <select id="model" aria-label="供应商与模型" title="选择供应商与模型" hidden>
                     <option value="">当前 Codex 配置</option></select
                   ><select id="effort" aria-label="思考强度" hidden>
                     <option value="">默认思考</option>
                   </select>
-                  <button id="permission-trigger" class="permission-trigger" type="button" title="访问权限与审批设置"><span data-icon="lock"></span><span id="permission-label">完整访问</span><span data-icon="chevron"></span></button>
                 </div>
-                <button id="continue-turn" class="send-button" type="button" title="继续中断的任务" aria-label="继续中断的任务" data-icon="play" hidden></button>
-                <button id="stop" class="send-button running" type="button" title="停止任务并暂停排队" aria-label="停止任务并暂停排队" data-icon="stop" hidden></button>
-                <button
-                  id="send"
-                  class="send-button"
-                  type="submit"
-                  title="发送消息"
-                  aria-label="发送消息"
-                  data-icon="arrow"
-                  disabled
-                ></button>
+              </div>
+              <div class="composer-shell">
+                <div id="attachments" class="attachments" aria-label="待发送附件" aria-live="polite" hidden></div>
+                <input id="file-input" type="file" multiple hidden />
+                <div class="composer-input-row">
+                  <textarea id="prompt" rows="1" placeholder="输入消息…" aria-label="消息输入" maxlength="200000"></textarea>
+                  <button id="attach-files" class="icon-button attach-button" type="button" aria-label="添加文件或图片"
+                    title="添加文件或图片" data-icon="attach" disabled></button>
+                  <button id="continue-turn" class="send-button" type="button" title="继续中断的任务" aria-label="继续中断的任务" data-icon="play" hidden></button>
+                  <button id="stop" class="send-button running" type="button" title="停止任务并暂停排队" aria-label="停止任务并暂停排队" data-icon="stop" hidden></button>
+                  <button
+                    id="send"
+                    class="send-button"
+                    type="submit"
+                    title="发送消息"
+                    aria-label="发送消息"
+                    data-icon="send"
+                    disabled
+                  ></button>
+                </div>
+                <div id="running-actions" class="running-actions" hidden>
+                  <button id="queue-send" type="button" title="当前任务完成后发送（Enter）">排队发送</button>
+                  <button id="steer" type="button" title="向当前任务追加指令（Ctrl / ⌘ Enter）">插队发送</button>
+                </div>
               </div>
             </form>
             <div class="composer-meta">
@@ -286,6 +245,18 @@
         </div>
       </main>
     </div>
+    <dialog id="header-actions-dialog" class="dialog header-menu" aria-label="顶栏更多操作">
+      <button id="header-new-chat" class="header-menu-row" type="button" autofocus><span data-icon="plus"></span>新会话</button>
+      <button id="header-device" class="header-menu-row compact-header-action" type="button" aria-haspopup="dialog"
+        aria-controls="device-dialog"><span data-icon="monitor"></span>选择设备</button>
+      <button id="thread-actions" class="header-menu-row" type="button" aria-haspopup="dialog"
+        aria-controls="thread-dialog" hidden><span data-icon="edit"></span>会话操作</button>
+      <button id="header-theme" class="header-menu-row compact-header-action" type="button"><span data-icon="sun"></span>切换明暗主题</button>
+      <button id="open-header-settings" class="header-menu-row" type="button" aria-haspopup="dialog"
+        aria-controls="settings-dialog"><span data-icon="settings"></span>应用设置</button>
+      <button id="android-download" class="header-menu-row" type="button" aria-label="下载 Android 客户端"
+        title="下载 Android 客户端" aria-haspopup="dialog" aria-controls="android-download-dialog"><span data-icon="download"></span>下载 Android 客户端</button>
+    </dialog>
     <div id="model-menu" class="model-menu" role="dialog" aria-label="模型与思考设置" popover="auto" hidden>
       <div class="model-menu-header"><button id="model-menu-back" class="icon-button" type="button" aria-label="返回模型设置" data-icon="chevron" hidden></button><strong id="model-menu-title">模型设置</strong><button id="close-model-menu" class="icon-button" type="button" aria-label="关闭模型设置" data-icon="close"></button></div>
       <div id="model-menu-root">
