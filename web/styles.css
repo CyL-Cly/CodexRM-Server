@@ -815,7 +815,7 @@ svg {
   min-height: 0;
   overflow: auto;
   overscroll-behavior-y: contain;
-  scroll-behavior: smooth;
+  scroll-behavior: auto;
   scroll-padding-top: var(--header-height);
 }
 .home .scroll-area {
@@ -1201,6 +1201,10 @@ svg {
 .message-item {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 100px;
+}
+.messages > .message-item:last-child {
+  /* Measure fresh output before following it, not after scrolling into view. */
+  content-visibility: visible;
 }
 .message {
   margin-bottom: 14px;

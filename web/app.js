@@ -1215,7 +1215,7 @@ function clientSocketURL() {
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   return url;
 }
-const secureRelayModule = () => import("./secure-relay.js?v=20261205-3");
+const secureRelayModule = () => import("./secure-relay.js?v=20261206-3");
 function connect({ reconnect = false } = {}) {
   if (state.backgroundSuspended && document.visibilityState === "hidden") return;
   state.backgroundSuspended = false;
@@ -2194,10 +2194,18 @@ async function olderTurns() {
     }
     const area = $("scroll-area");
     const { scrollTop, scrollHeight } = area;
+    const anchor = $("messages").querySelector(":scope > .message-item, :scope > .operation-group");
+    const anchorTop = anchor?.getBoundingClientRect().top;
     state.turns = [...older, ...state.turns];
     state.historyCursor = page.nextCursor || null;
     renderMessages();
-    area.scrollTop = scrollTop + area.scrollHeight - scrollHeight;
+    if (anchor?.isConnected) {
+      // Compensate only for movement the browser's scroll anchoring did not handle.
+      const shift = anchor.getBoundingClientRect().top - anchorTop;
+      if (shift) area.scrollTop += shift;
+    } else {
+      area.scrollTop = scrollTop + area.scrollHeight - scrollHeight;
+    }
   } finally {
     if (state.olderTurnsRequest === request) state.olderTurnsRequest = null;
   }
@@ -2716,16 +2724,14 @@ function scheduleRender() {
   requestAnimationFrame(() => {
     renderScheduled = false;
     const area = $("scroll-area");
-    const nearBottom =
-      area.scrollHeight - area.scrollTop - area.clientHeight < 150;
+    const following = area.scrollHeight - area.scrollTop - area.clientHeight <= 32;
     renderMessages();
-    if (nearBottom) scrollBottom();
+    if (following) scrollBottom();
   });
 }
 function scrollBottom() {
-  requestAnimationFrame(() => {
-    $("scroll-area").scrollTop = $("scroll-area").scrollHeight;
-  });
+  const area = $("scroll-area");
+  area.scrollTop = area.scrollHeight;
 }
 
 // A deliberately small renderer: escape first, allow only known Markdown tags
@@ -3112,12 +3118,44 @@ function toolHTML(id, title, text, status) {
   return `<details class="tool-card" data-detail="${escapeHTML(id)}"><summary data-focus-id="detail:${escapeHTML(id)}">${escapeHTML(title)}<span>${escapeHTML(status)}</span></summary><pre class="tool-output">${escapeHTML(text)}</pre></details>`;
 }
 const dirtyMessageItems = new Set();
-const messageRender = { layout: "", items: new Map() };
+const messageRender = { threadId: null, layout: "", items: new Map(), blocks: new Map() };
+function syncMessageBlocks(root, blocks, previous) {
+  // Keeping unchanged nodes attached also keeps their measured heights and the
+  // browser's scroll anchor. Recreating content-visibility nodes loses both.
+  for (const [key, block] of previous) {
+    if (!blocks.has(key) && block.node.parentNode === root) block.node.remove();
+  }
+  const template = document.createElement("template");
+  let cursor = root.firstElementChild;
+  for (const [key, block] of blocks) {
+    const old = previous.get(key);
+    if (old?.node.parentNode === root && old.html === block.html) {
+      block.node = old.node;
+    } else {
+      template.innerHTML = block.html;
+      block.node = template.content.firstElementChild;
+      if (old?.node.parentNode === root) {
+        if (key.startsWith("item:")) {
+          // Keep the message box even when its content is finalized or changes.
+          if (old.node.innerHTML !== block.node.innerHTML) old.node.innerHTML = block.node.innerHTML;
+          block.node = old.node;
+        } else {
+          old.node.replaceWith(block.node);
+          if (cursor === old.node) cursor = block.node;
+        }
+      }
+    }
+    if (block.node !== cursor) root.insertBefore(block.node, cursor);
+    cursor = block.node.nextElementSibling;
+  }
+}
 function renderMessages() {
   const root = $("messages");
   const focusId = captureFocus(root);
   const items = state.turns.flatMap((turn) => turn.items || []);
   const statuses = questionStatuses(items);
+  const threadId = state.current?.id || null;
+  const sameThread = messageRender.threadId === threadId;
   const layout = JSON.stringify([
     !!state.historyCursor,
     state.readOnly,
@@ -3134,7 +3172,7 @@ function renderMessages() {
       displayedTurnStatus(turn),
     ]),
   ]);
-  if (messageRender.layout === layout && root.childElementCount) {
+  if (sameThread && messageRender.layout === layout && root.childElementCount) {
     let incremental = true;
     for (const item of items) {
       const cached = messageRender.items.get(item.id);
@@ -3153,6 +3191,8 @@ function renderMessages() {
       syncDisclosureSummary(updated || cached.node);
       cached.source = item;
       cached.status = status;
+      // This block's original HTML no longer describes its streamed content.
+      cached.block.html = null;
     }
     if (incremental) {
       dirtyMessageItems.clear();
@@ -3165,42 +3205,50 @@ function renderMessages() {
   const open = new Set(
     [...root.querySelectorAll("details[open]")].map((n) => n.dataset.detail),
   );
-  let html = state.historyCursor
-    ? '<button class="text-button" id="older-turns" data-focus-id="older-turns">加载更早的消息</button>'
-    : "";
+  const blocks = new Map();
+  const addBlock = (key, html) => {
+    const block = { html, node: null };
+    blocks.set(key, block);
+    return block;
+  };
+  if (state.historyCursor)
+    addBlock("history", '<button class="text-button" id="older-turns" data-focus-id="older-turns">???????</button>');
   if (state.readOnly)
-    html +=
-      '<div class="turn-status">此会话由另一个 Codex 实例占用，自动同步已保存的消息。结束原会话后可重新打开继续。' +
-      (canCloseCodexDesktop() ? ' <button class="text-button" id="close-codex-from-thread" data-focus-id="close-codex-from-thread">关闭桌面 Codex</button>' : '') +
-      '</div>';
+    addBlock("notice", '<div class="turn-status">??????? Codex ??????????????????????????????' +
+      (canCloseCodexDesktop() ? ' <button class="text-button" id="close-codex-from-thread" data-focus-id="close-codex-from-thread">???? Codex</button>' : '') +
+      '</div>');
   else if (state.detached)
-    html += '<div class="turn-status">会话已分离，正在自动同步最新状态。</div>';
+    addBlock("notice", '<div class="turn-status">?????????????????</div>');
   const rendered = new Map();
   for (const turn of state.turns) {
     const turnItems = turn.items || [];
     const latestItem = turnItems.at(-1);
-    const turnActive = displayedTurnStatus(turn) === "inProgress";
+    const status = displayedTurnStatus(turn);
+    const turnActive = status === "inProgress";
     for (const group of groupOperationItems(turnItems)) {
-      const groupActive = turnActive && group.items.at(-1) === latestItem;
-      if (group.operation && group.items.length > 1) html += operationGroupHTML(group.items, groupActive);
-      else for (const item of group.items) html += messageItemHTML(item, statuses.get(item.id), turnActive && item === latestItem);
+      const grouped = group.operation && group.items.length > 1
+        ? addBlock(`operations:${group.items[0].id}`, operationGroupHTML(group.items, turnActive && group.items.at(-1) === latestItem))
+        : null;
       for (const item of group.items) {
-        rendered.set(item.id, { source: item, status: statuses.get(item.id), active: turnActive && item === latestItem, node: null });
+        const active = turnActive && item === latestItem;
+        const questionStatus = statuses.get(item.id);
+        const block = grouped || addBlock(`item:${item.id}`, messageItemHTML(item, questionStatus, active));
+        rendered.set(item.id, { source: item, status: questionStatus, active, node: null, block });
       }
     }
     if (turn.codexrmHistoryOmitted)
-      html += '<div class="turn-status">这一轮内容过大，请在 Codex 桌面端查看完整内容。</div>';
+      addBlock(`omitted:${turn.id}`, '<div class="turn-status">?????????? Codex ??????????</div>');
     if (turn.error)
-      html += `<div class="error-message">${escapeHTML(turn.error.message || JSON.stringify(turn.error))}</div>`;
-    const status = displayedTurnStatus(turn);
+      addBlock(`error:${turn.id}`, `<div class="error-message">${escapeHTML(turn.error.message || JSON.stringify(turn.error))}</div>`);
     if (status === "interrupted")
-      html += '<div class="turn-status">任务已停止</div>';
+      addBlock(`status:${turn.id}`, '<div class="turn-status">?????</div>');
     else if (state.readOnly && status === "inProgress")
-      html += '<div class="turn-status">原客户端尚未完成此轮 · 自动同步中</div>';
+      addBlock(`status:${turn.id}`, '<div class="turn-status">?????????? ? ?????</div>');
     else if (state.readOnly && status === "unknown")
-      html += '<div class="turn-status">等待原客户端的状态 · 自动同步中</div>';
+      addBlock(`status:${turn.id}`, '<div class="turn-status">????????? ? ?????</div>');
   }
-  root.innerHTML = html;
+  if (!sameThread) root.replaceChildren();
+  syncMessageBlocks(root, blocks, messageRender.blocks);
   root.querySelectorAll("[data-item-id]").forEach((node) => {
     const cached = rendered.get(node.dataset.itemId);
     if (cached) cached.node = node;
@@ -3209,8 +3257,10 @@ function renderMessages() {
     if (!n.matches(".operation-group, .reasoning") && open.has(n.dataset.detail)) n.open = true;
     syncDisclosureSummary(n);
   });
+  messageRender.threadId = threadId;
   messageRender.layout = layout;
   messageRender.items = rendered;
+  messageRender.blocks = blocks;
   dirtyMessageItems.clear();
   hydrateAttachmentImages();
   restoreFocus(root, focusId);

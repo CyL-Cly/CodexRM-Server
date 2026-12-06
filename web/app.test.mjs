@@ -19,13 +19,43 @@ function loadApp(storage = new Map(), hash = "", { hidden = false, webgl = null,
       const classes = new Set();
       this.classList = { toggle(name, force = !classes.has(name)) { if (force) classes.add(name); else classes.delete(name); }, add(name) { classes.add(name); }, remove(name) { classes.delete(name); }, contains(name) { return classes.has(name); } };
     }
-    append(...nodes) { this.children.push(...nodes); }
-    replaceChildren(...nodes) { this.children = nodes; }
+    get firstElementChild() { return this.children[0] || null; }
+    get childElementCount() { return this.children.length; }
+    get nextElementSibling() {
+      return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1] || null;
+    }
+    get innerHTML() { return this.children.length ? this.children.map((node) => node.outerHTML).join("") : this.html || ""; }
+    set innerHTML(html) { this.replaceChildren(); this.html = html; }
+    get outerHTML() { return (this.openTag || `<${this.tagName.toLowerCase()}>`) + this.innerHTML + `</${this.tagName.toLowerCase()}>`; }
+    insertBefore(node, cursor) {
+      node.remove();
+      this.children.splice(cursor ? this.children.indexOf(cursor) : this.children.length, 0, node);
+      node.parentNode = this;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1);
+      this.parentNode = null;
+    }
+    replaceWith(node) { this.parentNode.insertBefore(node, this); this.remove(); }
+    append(...nodes) { for (const node of nodes) this.insertBefore(node, null); }
+    replaceChildren(...nodes) {
+      for (const node of this.children) node.parentNode = null;
+      this.children = [];
+      this.html = "";
+      this.append(...nodes);
+    }
     setAttribute(name, value) { this[name] = value; }
     removeAttribute(name) { delete this[name]; }
     getAttribute(name) { return this[name] ?? null; }
     addEventListener(type, listener) { (this.listeners ||= new Map()).set(type, listener); }
     closest() { return null; }
+    matches(selector) {
+      return selector.split(",").some((part) => {
+        const name = part.trim();
+        return name.startsWith(".") ? this.classList.contains(name.slice(1)) : name.toUpperCase() === this.tagName;
+      });
+    }
     querySelector() { return null; }
     getBoundingClientRect() { return { left: 100, top: 500 }; }
     focus() {}
@@ -45,6 +75,19 @@ function loadApp(storage = new Map(), hash = "", { hidden = false, webgl = null,
     }
     get options() { return this.children.flatMap((node) => node.tagName === "OPTGROUP" ? node.options : [node]); }
   }
+  // The transcript patcher parses one top-level block at a time. Model that
+  // element here; the real browser tests cover its nested DOM and layout.
+  class Template extends Element {
+    content = new Element("fragment");
+    set innerHTML(html) {
+      const [, openTag, tag, body] = html.match(/^(<([\w-]+)[^>]*>)([\s\S]*)<\/\2>$/);
+      const node = new Element(tag);
+      node.openTag = openTag;
+      node.classList.add(...(openTag.match(/class="([^"]*)"/)?.[1]?.split(" ") || []));
+      node.innerHTML = body;
+      this.content.replaceChildren(node);
+    }
+  }
   const elements = new Map();
   const documentListeners = new Map();
   const windowListeners = new Map();
@@ -60,7 +103,7 @@ function loadApp(storage = new Map(), hash = "", { hidden = false, webgl = null,
       return elements.get(id);
     },
     createElement: (tag) => {
-      const element = new Element(tag);
+      const element = tag === "template" ? new Template(tag) : new Element(tag);
       if (tag === "canvas") element.getContext = (kind) => {
         contextRequests.push(kind);
         return typeof webgl === "function" ? webgl(kind) : webgl;
@@ -240,8 +283,39 @@ test("streaming keeps operation groups collapsed unless the user opened them", (
   app.renderMessages();
   assert.match(elements.get("messages").innerHTML, /data-detail="operations:think" data-active="false">/);
   app.rememberDisclosure("operations:think", true);
+  app.state.turns[0].items[1].status = "completed";
   app.renderMessages();
   assert.match(elements.get("messages").innerHTML, /data-detail="operations:think" data-active="false" open/);
+});
+
+test("operation events and history pagination patch blocks without remounting existing messages", () => {
+  const { app, elements } = loadApp();
+  app.state.current = { id: "thread" };
+  const history = { id: "history", status: "completed", items: [{ id: "old", type: "agentMessage", text: "History" }] };
+  const live = { id: "live", status: "inProgress", items: [] };
+  app.state.historyCursor = "earlier";
+  app.state.turns = [history, live];
+  app.renderMessages();
+  const root = elements.get("messages");
+  const [olderButton, oldMessage] = root.children;
+  for (const item of [
+    { id: "command", type: "commandExecution", command: "go test", status: "inProgress" },
+    { id: "search", type: "webSearch", query: "results" },
+  ]) {
+    app.onEvent({ method: "item/started", params: { threadId: "thread", turnId: "live", item } });
+    app.renderMessages();
+    assert.equal(root.children[0], olderButton);
+    assert.equal(root.children[1], oldMessage);
+  }
+  const group = root.children[2];
+  assert.match(group.outerHTML, /data-detail="operations:command"/);
+  app.state.historyCursor = null;
+  app.state.turns.unshift({ id: "earlier", status: "completed", items: [{ id: "earliest", type: "agentMessage", text: "Earlier" }] });
+  app.renderMessages();
+  assert.match(root.children[0].outerHTML, /data-item-id="earliest"/);
+  assert.equal(root.children[1], oldMessage);
+  assert.equal(root.children[2], group);
+  assert.equal(olderButton.parentNode, null);
 });
 
 test("429 exhaustion enables Continue in the same thread and suppresses duplicate clicks", async () => {
