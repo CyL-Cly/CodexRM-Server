@@ -216,6 +216,7 @@ function clearOutbox(entry) {
 const attachmentMarker = "[CodexRM attachment] ";
 const visionMimeTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const chatImageRPC = "codexrm/chatImage/";
+const relayHistoryImageRPC = `${chatImageRPC}readHistory`;
 const cachedImageTypes = new Set([...visionMimeTypes, "image/bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/avif"]);
 const maxHistoryImageBytes = 20 * 1024 * 1024;
 const historyImageDisk = {
@@ -544,9 +545,9 @@ function readAttachment(id, image = false) {
   const method = image && state.info?.attachments?.relayImages ? `${chatImageRPC}read` : "codexrm/attachment/read";
   return readCachedImage(attachmentCacheKey(id), () => readImageChunks(method, { id }));
 }
-async function readCachedImage(key, fetchImage) {
+async function readCachedImage(key, fetchImage, persistImage = true) {
   const generation = state.generation;
-  const scope = imageScope();
+  const scope = persistImage ? imageScope() : "";
   const cached = state.attachmentCache.get(key);
   if (cached?.blob) {
     cacheAttachment(key, cached);
@@ -560,7 +561,7 @@ async function readCachedImage(key, fetchImage) {
     if (generation !== state.generation) throw new Error("连接已切换，请重试");
     const entry = { blob, file, url: URL.createObjectURL(blob) };
     cacheAttachment(key, entry);
-    if (!stored) void historyImageDisk.put(key, scope, blob, file);
+    if (!stored && scope) void historyImageDisk.put(key, scope, blob, file);
     return entry;
   })();
   cacheAttachment(key, { ...cached, pending });
@@ -575,7 +576,8 @@ async function readCachedImage(key, fetchImage) {
 }
 async function readImageChunks(method, params) {
   const relayImage = method === `${chatImageRPC}read`;
-  if (state.fileTransferDirectOnly && !relayImage) throw new Error("此文件传输需要安卓端 P2P 直连");
+  if (state.fileTransferDirectOnly && !relayImage && method !== relayHistoryImageRPC)
+    throw new Error("此文件传输需要安卓端 P2P 直连");
   const generation = state.generation;
   const chunks = [];
   let offset = 0;
@@ -631,8 +633,14 @@ function historyImageHTML(source, name, itemId) {
 }
 function readHistoryImage(source, itemId, cwd, threadId = state.current?.id || "") {
   const remote = /^https?:\/\//i.test(source);
-  const key = JSON.stringify([imageScope() || state.selected, "history", ...(remote ? [source] : [threadId, itemId, cwd, source])]);
+  const relayed = !remote && state.fileTransferDirectOnly;
+  const key = JSON.stringify([imageScope() || state.selected, relayed ? "relayed-history" : "history", ...(remote ? [source] : [threadId, itemId, cwd, source])]);
+  // Relayed output may contain private short-lived images such as pairing QR codes.
   return readCachedImage(key, async () => {
+    if (relayed) {
+      if (!state.info?.attachments?.relayHistoryImages) throw new Error("此 Agent 不支持中继预览回复图片");
+      return readImageChunks(relayHistoryImageRPC, { path: source, threadId });
+    }
     if (!remote) return readImageChunks("codexrm/image/read", { path: source, cwd, threadId });
     const response = await fetch(source, { credentials: "omit", referrerPolicy: "no-referrer" });
     const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
@@ -654,7 +662,7 @@ function readHistoryImage(source, itemId, cwd, threadId = state.current?.id || "
     }
     if (!size) throw new Error("图片内容为空");
     return { blob: new Blob(chunks, { type }), file: { mimeType: type, size } };
-  });
+  }, !relayed);
 }
 function historyItemImages(item, initialSources = []) {
   const seen = new Set(initialSources.map(historyImageSource));
@@ -682,7 +690,7 @@ function historyItemImages(item, initialSources = []) {
       (item.type === "imageGeneration" && typeof item.result === "string" &&
         (/^data:/i.test(item.result) ? item.result : inlineData(item.result, "image/png"))), item.name);
   }
-  return previews.length ? `<div class="history-images">${previews.join("")}</div>` : "";
+  return previews.length ? `<div class="history-images"${item.imagePreviewPending ? " data-image-preview-pending" : ""}>${previews.join("")}</div>` : "";
 }
 function hydrateAttachmentImages() {
   if (typeof IntersectionObserver === "undefined") return;
@@ -694,16 +702,22 @@ function hydrateAttachmentImages() {
       const { attachmentImage, historyImage, imageItem } = img.dataset;
       const valid = () => img.isConnected && generation === state.generation;
       const load = attachmentImage ? readAttachment(attachmentImage, true) : readHistoryImage(historyImage, imageItem, state.current?.cwd || selectedCwd());
-      load.then((file) => { if (valid()) img.src = file.url; }).catch(() => {
+      load.then((file) => { if (valid()) img.src = file.url; }).catch((error) => {
         if (!valid()) return;
         if (/^https?:\/\//i.test(historyImage || "")) img.src = historyImage;
-        else img.alt = "图片暂时无法加载";
+        else {
+          img.alt = "图片暂时无法加载";
+          if (historyImage && error?.message) img.title = error.message;
+        }
       });
     }
   });
   attachmentImageObserver.disconnect();
   for (const root of [$("messages"), $("attachments")])
-    root.querySelectorAll("img[data-attachment-image]:not([src]), img[data-history-image]:not([src])").forEach((img) => attachmentImageObserver.observe(img));
+    root.querySelectorAll("img[data-attachment-image]:not([src]), img[data-history-image]:not([src])").forEach((img) => {
+      // The Agent authorizes relayed paths after the producing item completes.
+      if (!state.fileTransferDirectOnly || !img.closest("[data-image-preview-pending]")) attachmentImageObserver.observe(img);
+    });
 }
 let attachmentImageObserver;
 function saveWorkspaceView() {
@@ -1215,7 +1229,7 @@ function clientSocketURL() {
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   return url;
 }
-const secureRelayModule = () => import("./secure-relay.js?v=20261206-3");
+const secureRelayModule = () => import("./secure-relay.js?v=20261206-4");
 function connect({ reconnect = false } = {}) {
   if (state.backgroundSuspended && document.visibilityState === "hidden") return;
   state.backgroundSuspended = false;
@@ -2677,6 +2691,10 @@ function onEvent(msg) {
     const turn = turnFor(p.turn.id);
     turn.status = p.turn.status;
     for (const item of p.turn.items || []) upsertItem(turn, item);
+    for (const item of turn.items || []) if (item.imagePreviewPending) {
+      delete item.imagePreviewPending;
+      dirtyMessageItems.add(item.id);
+    }
     if (p.turn.error) turn.error = p.turn.error;
     announceTurn(p.turn.error?.message ? `任务失败：${p.turn.error.message}`
       : p.turn.status === "interrupted" ? "任务已停止"
@@ -2684,10 +2702,12 @@ function onEvent(msg) {
   } else if (method === "item/started" || method === "item/completed") {
     if (p.item) {
       const t = turnFor(p.turnId);
-      upsertItem(t, p.item);
+      const imagePreview = ["agentMessage", "imageView", "imageGeneration"].includes(p.item.type);
+      upsertItem(t, imagePreview ? { ...p.item, imagePreviewPending: method === "item/started" } : p.item);
     }
   } else if (method === "item/agentMessage/delta") {
     const item = itemFor(turnFor(p.turnId), p.itemId, "agentMessage");
+    item.imagePreviewPending = true;
     item.text = (item.text || "") + (p.delta || "");
     dirtyMessageItems.add(item.id);
   } else if (method === "item/commandExecution/outputDelta") {
@@ -3029,7 +3049,7 @@ function itemHTML(item, questionStatus, active = false) {
     const answer = asyncQuestions(item).length
       ? `<button type="button" data-answer-question="${escapeHTML(item.id)}" data-focus-id="answer:${escapeHTML(item.id)}" ${questionStatus ? "disabled" : ""}>${questionStatus || "回答问题"}</button>`
       : "";
-    return `<article class="message assistant"><div class="message-label"><span class="mini-mark">${icon("terminal")}</span>Codex</div><div class="markdown">${markdown(item.text || "", item.id)}</div><div class="message-tools">${answer}<button data-copy="${escapeHTML(item.id)}" data-focus-id="copy:${escapeHTML(item.id)}" aria-label="复制回复">复制回复</button></div></article>`;
+    return `<article class="message assistant"><div class="message-label"><span class="mini-mark">${icon("terminal")}</span>Codex</div><div class="markdown"${item.imagePreviewPending ? " data-image-preview-pending" : ""}>${markdown(item.text || "", item.id)}</div><div class="message-tools">${answer}<button data-copy="${escapeHTML(item.id)}" data-focus-id="copy:${escapeHTML(item.id)}" aria-label="复制回复">复制回复</button></div></article>`;
   }
   if (type === "reasoning") {
     const text =

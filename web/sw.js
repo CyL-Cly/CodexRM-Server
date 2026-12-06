@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "20261206-3";
+const VERSION = "20261206-4";
 const CACHE_PREFIX = "codexrm";
 const SHELL_CACHE = `${CACHE_PREFIX}-shell-${VERSION}`;
 const PAGE_CACHE = `${CACHE_PREFIX}-pages-${VERSION}`;

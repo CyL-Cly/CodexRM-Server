@@ -2251,7 +2251,62 @@ test("a direct-only relay allows chat image upload and preview without enabling 
   assert.equal(await (await app.readAttachment(file.id, true)).blob.text(), "abc");
   await assert.rejects(app.readAttachment("ordinary-file"), /P2P/);
   const readHistoryImage = vm.runInContext("readHistoryImage", context);
-  await assert.rejects(readHistoryImage("/workspace/output.png", "item", "/workspace"), /P2P/);
+  await assert.rejects(readHistoryImage("/workspace/output.png", "item", "/workspace"), /不支持中继预览/);
+});
+
+test("reply images in sandbox artifacts use bounded relay reads without persistent caching", async () => {
+  const { app, context } = runningApp();
+  app.state.fileTransferDirectOnly = true;
+  app.state.info.attachments = { relayHistoryImages: true };
+  const image = "![pairing QR](sandbox:/mnt/data/gemini-agent-pair.png)";
+  assert.match(app.itemHTML({id: "reply", type: "agentMessage", text: image}), /data-history-image="\/mnt\/data\/gemini-agent-pair\.png"/);
+  const readHistoryImage = vm.runInContext("readHistoryImage", context);
+  vm.runInContext(`
+    historyImageDisk.get = () => { throw new Error("unexpected disk read"); };
+    historyImageDisk.put = () => { throw new Error("unexpected disk write"); };
+  `, context);
+  const calls = [];
+  context.rpc = async (method, params) => {
+    assert.equal(method, "codexrm/chatImage/readHistory");
+    assert.equal(params.path, "/mnt/data/gemini-agent-pair.png");
+    assert.equal(params.threadId, "thread");
+    assert.equal(params.cwd, undefined);
+    calls.push(params.offset);
+    const file = { mimeType: "image/png", size: 3, version: "qr1" };
+    if (!params.offset) return { file, offset: 2, data: "YWI=" };
+    assert.equal(params.version, "qr1");
+    return { file, offset: 3, data: "Yw==" };
+  };
+  const read = itemId => readHistoryImage("/mnt/data/gemini-agent-pair.png", itemId, "/root");
+  assert.equal(await (await read("reply")).blob.text(), "abc");
+  assert.equal(await (await read("reply")).blob.text(), "abc");
+  assert.equal(await (await read("next-qr")).blob.text(), "abc");
+  assert.deepEqual(calls, [0, 2, 0, 2]);
+});
+
+test("streamed reply image waits until the completed item can authorize the path", () => {
+  const { app, context, elements } = runningApp();
+  app.state.fileTransferDirectOnly = true;
+  const turnId = app.state.turns.at(-1).id;
+  const text = "![pairing QR](sandbox:/mnt/data/pair.png)";
+  const params = { threadId: "thread", turnId };
+  app.onEvent({ method: "item/agentMessage/delta", params: { ...params, itemId: "reply", delta: text } });
+  const reply = () => app.state.turns.at(-1).items.find(item => item.id === "reply");
+  assert.match(app.itemHTML(reply()), /data-image-preview-pending/);
+  const observed = [];
+  const image = { closest: () => reply().imagePreviewPending ? {} : null };
+  elements.get("messages").querySelectorAll = () => [image];
+  context.IntersectionObserver = class {
+    disconnect() {}
+    observe(target) { observed.push(target); }
+  };
+  const hydrate = vm.runInContext("hydrateAttachmentImages", context);
+  hydrate();
+  assert.deepEqual(observed, []);
+  app.onEvent({ method: "item/completed", params: { ...params, item: { id: "reply", type: "agentMessage", text } } });
+  assert.doesNotMatch(app.itemHTML(reply()), /data-image-preview-pending/);
+  hydrate();
+  assert.deepEqual(observed, [image]);
 });
 
 test("failed attachment sends retain files alongside text typed during the request", async () => {
