@@ -175,6 +175,16 @@ function restoreDraft() {
   renderAttachments();
   resizePrompt();
 }
+const pwaReloadThreadKey = "codexrm.pwaReloadThread";
+function takePwaReloadThread() {
+  try {
+    const target = JSON.parse(sessionStorage.getItem(pwaReloadThreadKey));
+    sessionStorage.removeItem(pwaReloadThreadKey);
+    if (target?.agentId === state.selected && typeof target?.threadId === "string")
+      return target.threadId;
+  } catch {}
+  return null;
+}
 if (!Array.isArray(state.outbox)) state.outbox = [];
 const pendingOutbox = new WeakSet();
 function makeOutboxEntry({ id, createdAt, agentId, threadId = null, cwd = "", draftKey, text, files = [], mode = "auto", afterTurnId }) {
@@ -1229,7 +1239,7 @@ function clientSocketURL() {
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   return url;
 }
-const secureRelayModule = () => import("./secure-relay.js?v=20261206-4");
+const secureRelayModule = () => import("./secure-relay.js?v=20261206-5");
 function connect({ reconnect = false } = {}) {
   if (state.backgroundSuspended && document.visibilityState === "hidden") return;
   state.backgroundSuspended = false;
@@ -1422,10 +1432,9 @@ async function bootstrap(generation) {
         toast(`无法读取会话：${results[0].reason.message}`);
       if (results[1].status === "rejected")
         toast(`无法读取供应商模型：${results[1].reason.message}`);
-      if (state.current) {
-        const id = state.current.id;
-        await openThread(id, true);
-      }
+      const reloadThreadId = takePwaReloadThread();
+      const id = state.current?.id ?? (state.sending ? null : reloadThreadId);
+      if (id) await openThread(id, true);
     } catch (error) {
       if (active()) {
         state.loaded = false;
@@ -4633,12 +4642,22 @@ function handleOnline() {
   resumeConnection();
 }
 window.addEventListener("codexrm:pwa-reload", (event) => {
-  if (isRunning() || state.sending) {
+  if (state.sending) {
     event.preventDefault();
-    toast("任务正在运行或消息正在发送，已暂缓应用更新");
-    return;
+    toast("消息正在发送，请等发送确认后再更新");
   }
+});
+window.addEventListener("codexrm:pwa-before-reload", () => {
   saveDraft();
+  try {
+    if (state.selected && state.current?.id) {
+      sessionStorage.setItem(pwaReloadThreadKey, JSON.stringify({
+        agentId: state.selected, threadId: state.current.id,
+      }));
+    } else {
+      sessionStorage.removeItem(pwaReloadThreadKey);
+    }
+  } catch {}
 });
 document.addEventListener("visibilitychange", handleVisibilityChange);
 window.addEventListener("pageshow", resumeConnection);

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 const fixtureRoute = "route_01234567-89ab-cdef-0123-456789abcdef";
 const fixtureCode = `rm2.${fixtureRoute}.${"A".repeat(43)}`;
 
-function loadApp(storage = new Map(), hash = "", { hidden = false, webgl = null, navigator = {}, serverName = "Computer" } = {}) {
+function loadApp(storage = new Map(), hash = "", { hidden = false, webgl = null, navigator = {}, serverName = "Computer", session = new Map() } = {}) {
   class Element {
     constructor(tagName = "div") {
       this.tagName = tagName.toUpperCase();
@@ -119,6 +119,7 @@ function loadApp(storage = new Map(), hash = "", { hidden = false, webgl = null,
   const history = { replaceState(_state, _title, url) { this.url = url; } };
   const context = vm.createContext({
     document, localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    sessionStorage: { getItem: (key) => session.get(key) ?? null, setItem: (key, value) => session.set(key, value), removeItem: (key) => session.delete(key) },
     window: { innerWidth: 1200, innerHeight: 800, addEventListener(type, listener) { windowListeners.set(type, listener); } },
     location: { origin: "http://localhost", href: `http://localhost/?keep=1${hash}`, protocol: "http:", pathname: "/", search: "?keep=1", hash },
     history, URL, URLSearchParams, console, navigator, Blob, Uint8Array, TextEncoder, btoa, atob,
@@ -2651,6 +2652,52 @@ test("a paginated resume cannot restore a thread archived while its turn page wa
   assert.equal(app.state.current.id, "current");
   assert.equal(app.state.threads.some((thread) => thread.id === "other"), false);
   assert.equal(app.state.archivedThreads.has("other"), true);
+});
+
+test("the PWA can update mid-reply and reconnect to the same running conversation with its draft", async () => {
+  const storage = new Map();
+  const session = new Map();
+  const before = loadApp(storage, "", { session });
+  const id = "thread";
+  const turn = { id: "running", status: "inProgress", items: [] };
+  const thread = { id, cwd: "/project", turns: [turn] };
+  Object.assign(before.app.state, { selected: "device", current: thread, turns: [turn] });
+  const requestUpdate = () => {
+    const event = new Event("codexrm:pwa-reload", { cancelable: true });
+    before.windowListeners.get(event.type)(event);
+    return event.defaultPrevented;
+  };
+  before.app.state.sending = true;
+  assert.equal(requestUpdate(), true);
+  before.app.state.sending = false;
+  assert.equal(requestUpdate(), false);
+  assert.equal(session.size, 0, "don't record a reload until the new worker takes control");
+
+  const draft = "继续写但尚未发送的内容";
+  before.elements.get("prompt").value = draft;
+  before.windowListeners.get("codexrm:pwa-before-reload")();
+  assert.equal(turn.status, "inProgress");
+  const after = loadApp(storage, "", { session });
+  Object.assign(after.app.state, { selected: "device", online: true });
+  const calls = [];
+  after.context.rpc = async (method, params) => {
+    calls.push(method);
+    if (method === "codexrm/info") return { name: "Computer", cwd: "/project", messageQueue: true };
+    if (["thread/list", "model/list"].includes(method)) return { data: [] };
+    if (method === "thread/resume") {
+      assert.equal(params.threadId, id);
+      return { thread };
+    }
+    if (method === "codexrm/queue/list") return { threadId: id, entries: [] };
+    throw new Error(`unexpected ${method}`);
+  };
+  await after.app.bootstrap(after.app.state.generation);
+  assert.equal(after.app.state.current.id, id);
+  assert.equal(after.app.state.turns[0].status, "inProgress");
+  assert.equal(after.elements.get("prompt").value, draft);
+  assert.ok(calls.includes("codexrm/queue/list"));
+  assert.ok(!calls.some((method) => method.startsWith("turn/")), "never resend or interrupt the turn");
+  assert.equal(session.size, 0);
 });
 
 test("refresh after an early bootstrap failure retries full initialization and restores loaded", async () => {

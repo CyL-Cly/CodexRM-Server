@@ -110,11 +110,11 @@
       allowed = window.dispatchEvent(new CustomEvent("codexrm:pwa-reload", { cancelable: true }));
     } catch (error) {
       console.warn("CodexRM update preparation failed", error);
-      setUpdateMessage("新版本就绪 · 无法确认任务状态，请稍后重试");
+      setUpdateMessage("新版本就绪 · 无法确认发送状态，请稍后重试");
       return;
     }
     if (!allowed) {
-      setUpdateMessage("新版本就绪 · 当前任务结束后可更新");
+      setUpdateMessage("新版本就绪 · 消息发送确认后可更新");
       return;
     }
 
@@ -145,6 +145,7 @@
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!updateRequested || reloading) return;
     reloading = true;
+    window.dispatchEvent(new CustomEvent("codexrm:pwa-before-reload"));
     window.location.reload();
   });
 

@@ -195,6 +195,13 @@ test("waiting update honors cancellation, activates only when allowed and reload
   const updateButton = harness.updateButton();
   assert.ok(updateButton);
 
+  const preparing = [];
+  harness.window.addEventListener("codexrm:pwa-before-reload", () => {
+    preparing.push(harness.window.location.reloads);
+  });
+  harness.container.dispatchEvent(new FakeEvent("controllerchange"));
+  assert.deepEqual(preparing, []);
+
   let reloadEvent;
   harness.window.addEventListener("codexrm:pwa-reload", (event) => {
     reloadEvent = event;
@@ -205,7 +212,7 @@ test("waiting update honors cancellation, activates only when allowed and reload
   assert.equal(worker.messages.length, 0);
   assert.equal(harness.window.location.reloads, 0);
   assert.equal(updateButton.disabled, false);
-  assert.match(harness.visibleText(), /任务结束后可更新/);
+  assert.match(harness.visibleText(), /消息发送确认后可更新/);
 
   await harness.click(updateButton);
   assert.equal(worker.messages.length, 1);
@@ -214,6 +221,7 @@ test("waiting update honors cancellation, activates only when allowed and reload
   harness.container.dispatchEvent(new FakeEvent("controllerchange"));
   harness.container.dispatchEvent(new FakeEvent("controllerchange"));
   assert.equal(harness.window.location.reloads, 1);
+  assert.deepEqual(preparing, [0]);
 });
 
 test("updatefound shows ready UI only after an updated worker is installed", async () => {
