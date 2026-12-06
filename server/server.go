@@ -63,7 +63,8 @@ type peer struct {
 	natDiagnosticCapable  bool
 	natDiagnostic         *natDiagnostic
 
-	clientInitiatedCapable bool
+	clientInitiatedCapable  bool
+	persistentDirectCapable bool
 }
 
 const maxPeerQueueBytes = 2 * protocol.MaxEnvelopeSize
@@ -637,7 +638,7 @@ func (s *Server) upgrade(w http.ResponseWriter, r *http.Request, role protocol.R
 		if old := s.agents[agentID]; old != nil {
 			old.close()
 			for _, c := range s.byAgent[agentID] {
-				s.stopDirect(c)
+				s.detachDirect(c)
 			}
 		}
 		s.agents[agentID] = p
@@ -645,7 +646,7 @@ func (s *Server) upgrade(w http.ResponseWriter, r *http.Request, role protocol.R
 	} else {
 		if old := s.clients[clientID]; old != nil {
 			old.close()
-			s.stopDirect(old)
+			s.detachDirect(old)
 		}
 		s.clients[clientID] = p
 		if s.byAgent[agentID] == nil {
@@ -739,7 +740,7 @@ func (s *Server) readPump(p *peer) {
 		if p.role == protocol.RoleAgent {
 			if s.agents[p.agentID] == p {
 				for _, c := range s.byAgent[p.agentID] {
-					s.stopDirect(c)
+					s.detachDirect(c)
 				}
 				delete(s.agents, p.agentID)
 				s.store.SetAgentOnline(p.agentID, false)
@@ -747,7 +748,7 @@ func (s *Server) readPump(p *peer) {
 			}
 		} else {
 			if s.clients[p.clientID] == p {
-				s.stopDirect(p)
+				s.detachDirect(p)
 				if a := s.agents[p.agentID]; a != nil && a.directCapable {
 					s.sendDirect(a, p, protocol.P2P(protocol.P2PKindLeave, ""))
 				}
@@ -844,7 +845,7 @@ func (s *Server) readPump(p *peer) {
 				return
 			}
 			skip := func(c *peer) bool {
-				if c.direct == nil || c.direct.agent != p || !c.direct.active || time.Now().After(c.direct.deadline) {
+				if c.direct == nil || c.direct.agent != p || !c.direct.active || c.direct.expired(time.Now()) {
 					return false
 				}
 				for _, id := range env.SkipDirect {

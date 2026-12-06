@@ -11,8 +11,8 @@ import (
 //
 // P2PAttempt is the RM deadline for finishing offer exchange, UDP punch,
 // QUIC/TLS, the control-stream marker, and activate/active. P2PLease is
-// the post-active authorization window; the client renews it. The 12s
-// lease is a CodexRM keep-alive, not a post-candidate connect countdown.
+// the legacy post-active authorization window. Persistent links instead
+// stay up independently of the RM signaling sockets.
 const (
 	TypeP2P             = "p2p"
 	P2PVersion          = 1
@@ -103,6 +103,8 @@ type P2PSignal struct {
 	NATResult       *NATReport `json:"natResult,omitempty"`
 	NATRetryAfterMs int64      `json:"natRetryAfterMs,omitempty"` // Cooldown reported by RM.
 	NATUsesP2PSTUN  bool       `json:"natUsesP2PStun,omitempty"`  // No separate diagnostic endpoints configured.
+
+	Persistent bool `json:"persistent,omitempty"` // Secure Agent/client support in hello/begin; negotiated in start.
 
 	ClientInitiated bool `json:"clientInitiated,omitempty"` // Negotiated permission for an addressless client offer.
 

@@ -1,0 +1,76 @@
+package server
+
+import (
+	"encoding/json"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/CyL-Cly/CodexRM-Server/protocol"
+)
+
+func TestPersistentDirectNegotiationAndRMDetach(t *testing.T) {
+	for _, tc := range []struct {
+		name                                              string
+		secure, agentSupports, clientSupports, persistent bool
+	}{
+		{"persistent", true, true, true, true},
+		{"older client", true, true, false, false},
+		{"older agent", true, false, true, false},
+		{"not securely paired", false, true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ip := netip.MustParseAddr("127.0.0.1")
+			agent := &peer{role: protocol.RoleAgent, agentID: "agent", directIP: ip, directCapable: true,
+				persistentDirectCapable: tc.agentSupports, send: make(chan []byte, 8), closed: make(chan struct{})}
+			client := &peer{role: protocol.RoleClient, agentID: agent.agentID, clientID: "client", directIP: ip,
+				secure: tc.secure, send: make(chan []byte, 8), closed: make(chan struct{})}
+			s := &Server{stun: []string{"127.0.0.1:9"}, agents: map[string]*peer{agent.agentID: agent},
+				clients: map[string]*peer{client.clientID: client}, byAgent: map[string]map[string]*peer{agent.agentID: {client.clientID: client}}}
+			read := func(p *peer, want string) *protocol.P2PSignal {
+				t.Helper()
+				select {
+				case frame := <-p.send:
+					var env protocol.Envelope
+					if json.Unmarshal(frame, &env) != nil || env.P2P == nil || env.P2P.Kind != want {
+						t.Fatalf("expected %s, got %s", want, frame)
+					}
+					return env.P2P
+				default:
+					t.Fatalf("missing %s", want)
+					return nil
+				}
+			}
+			begin := protocol.P2P(protocol.P2PKindBegin, "")
+			begin.Persistent = tc.clientSupports
+			s.handleDirect(client, protocol.Envelope{Type: protocol.TypeP2P, P2P: begin})
+			for _, peer := range []*peer{agent, client} {
+				if read(peer, protocol.P2PKindStart).Persistent != tc.persistent {
+					t.Fatal("wrong persistent capability")
+				}
+			}
+			pair := client.direct
+			pair.requested = true
+			s.handleDirect(agent, protocol.Envelope{Type: protocol.TypeP2P, ClientID: client.clientID, P2P: protocol.P2P(protocol.P2PKindActive, pair.id)})
+			read(client, protocol.P2PKindActive)
+			if !tc.persistent {
+				read(agent, protocol.P2PKindLease)
+			}
+			if pair.expired(time.Now().Add(time.Minute)) == tc.persistent {
+				t.Fatal("incorrect active session lifetime")
+			}
+			s.detachDirect(client)
+			if client.direct != nil {
+				t.Fatal("RM retained signaling state after disconnect")
+			}
+			if tc.persistent {
+				if len(agent.send) != 0 || len(client.send) != 0 {
+					t.Fatal("RM sent a stop to an established persistent session")
+				}
+			} else {
+				read(agent, protocol.P2PKindStop)
+				read(client, protocol.P2PKindStop)
+			}
+		})
+	}
+}

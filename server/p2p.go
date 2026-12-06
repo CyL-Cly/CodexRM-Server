@@ -27,8 +27,14 @@ type directPair struct {
 	agent                                                               *peer
 	deadline                                                            time.Time
 	agentTicket, clientTicket                                           string
-	lan, ipv6, clientInitiated                                          bool
+	lan, ipv6, clientInitiated, persistent                              bool
 	agentOffer, clientOffer, agentReady, clientReady, requested, active bool
+}
+
+func (p *directPair) independent() bool { return p.persistent && p.active }
+
+func (p *directPair) expired(now time.Time) bool {
+	return !p.independent() && !now.Before(p.deadline)
 }
 
 func (p *directPair) phase() p2p.SignalPhase {
@@ -134,6 +140,16 @@ func (s *Server) sendDirect(to, client *peer, sig *protocol.P2PSignal) {
 	s.send(to, env)
 }
 
+// Caller holds s.mu. Forget signaling state when either RM socket goes away.
+// An established persistent QUIC link has a separate lifetime at its endpoints.
+func (s *Server) detachDirect(client *peer) {
+	if pair := client.direct; pair != nil && pair.independent() {
+		client.direct = nil
+		return
+	}
+	s.stopDirect(client)
+}
+
 // Caller holds s.mu. Pair state belongs to the specific upgraded sockets.
 func (s *Server) stopDirect(client *peer) {
 	s.stopDirectWithReason(client, "")
@@ -203,6 +219,7 @@ func (s *Server) handleDirect(p *peer, env protocol.Envelope) {
 			p.clientInitiatedCapable = sig.ClientInitiated
 			p.ipv6Capable = sig.IPv6
 			p.lanCapable = sig.LAN
+			p.persistentDirectCapable = sig.Persistent
 			routing := protocol.P2P(protocol.P2PKindRouting, "")
 			for id := range s.byAgent[p.agentID] {
 				routing.Clients = append(routing.Clients, id)
@@ -225,8 +242,8 @@ func (s *Server) handleDirect(p *peer, env protocol.Envelope) {
 	if !directAlive(agent, now) || !directAlive(client, now) || !agent.directCapable {
 		return
 	}
-	if client.direct != nil && (!now.Before(client.direct.deadline) || client.direct.agent != agent) {
-		s.stopDirect(client)
+	if client.direct != nil && (client.direct.expired(now) || client.direct.agent != agent) {
+		s.detachDirect(client)
 	}
 	pair := client.direct
 	if sig.Kind == protocol.P2PKindBegin && p == client {
@@ -242,7 +259,7 @@ func (s *Server) handleDirect(p *peer, env protocol.Envelope) {
 		client.lastDirect = now
 		count := 0
 		for _, c := range s.byAgent[p.agentID] {
-			if c.direct != nil && !now.Before(c.direct.deadline) {
+			if c.direct != nil && c.direct.expired(now) {
 				s.stopDirect(c)
 			}
 			if c.direct != nil {
@@ -263,6 +280,8 @@ func (s *Server) handleDirect(p *peer, env protocol.Envelope) {
 		start.LAN, start.IPv6, start.MultiPath = lan, ipv6, lan || len(stun) > 0
 		pair.clientInitiated = agent.clientInitiatedCapable && sig.ClientInitiated
 		start.ClientInitiated = pair.clientInitiated
+		pair.persistent = client.secure && agent.persistentDirectCapable && sig.Persistent
+		start.Persistent = pair.persistent
 		start.DualNATPunch = len(stun) > 0 && agent.dualNATPunchCapable && sig.DualNATPunch
 		start.ForceRelay = sig.ForceRelay
 		start.DisableFullPunch = sig.DisableFullPunch
@@ -405,10 +424,12 @@ func (s *Server) handleDirect(p *peer, env protocol.Envelope) {
 			return
 		}
 		pair.active = true
-		pair.deadline = now.Add(protocol.P2PLease)
-		s.sendDirect(agent, client, protocol.P2P(protocol.P2PKindLease, pair.id))
+		if !pair.persistent {
+			pair.deadline = now.Add(protocol.P2PLease)
+			s.sendDirect(agent, client, protocol.P2P(protocol.P2PKindLease, pair.id))
+		}
 	case protocol.P2PKindRenew:
-		if p != client || !pair.active {
+		if p != client || !pair.active || pair.persistent {
 			return
 		}
 		pair.deadline = now.Add(protocol.P2PLease)
