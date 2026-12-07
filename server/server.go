@@ -41,6 +41,8 @@ type peer struct {
 	role                  protocol.Role
 	deviceType            string
 	secure                bool
+	pairingRoute          string
+	pairingPending        atomic.Bool
 	token                 string
 	conn                  *websocket.Conn
 	send                  chan []byte
@@ -414,7 +416,7 @@ func (s *Server) claimSecureRoute(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "unsupported secure client type")
 		return
 	}
-	c, a, err := s.store.ClaimSecureRoute(req.Route, req.ClientName, req.DeviceType, clientIP(r))
+	c, a, err := s.store.ReserveSecureRoute(req.Route, req.ClientName, req.DeviceType, clientIP(r))
 	writeClaimResult(w, c, a, err)
 }
 
@@ -520,7 +522,7 @@ func (s *Server) removeClient(clientID, agentID string, remove func() error) err
 }
 
 func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
-	c, err := s.store.AuthenticateClient(bearer(r))
+	c, err := s.store.AuthenticateConnectingClient(bearer(r))
 	if err != nil {
 		fail(w, 401, "unauthorized")
 		return
@@ -582,7 +584,7 @@ func (s *Server) agentWS(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) clientWS(w http.ResponseWriter, r *http.Request) {
 	token := bearer(r)
-	c, err := s.store.AuthenticateClient(token)
+	c, err := s.store.AuthenticateConnectingClient(token)
 	if err != nil {
 		fail(w, 401, "unauthorized")
 		return
@@ -621,11 +623,18 @@ func (s *Server) upgrade(w http.ResponseWriter, r *http.Request, role protocol.R
 			return
 		}
 	} else {
-		c, authErr := s.store.AuthenticateClient(token)
+		c, authErr := s.store.AuthenticateConnectingClient(token)
 		if authErr != nil || c.AgentID != agentID || c.ClientID != clientID {
 			s.mu.Unlock()
 			p.close()
 			return
+		}
+		p.pairingRoute = c.PairingRoute
+		if c.PairingRoute != "" {
+			p.pairingPending.Store(true)
+			// Store activity checks enforce the pending credential's deadline.
+			// The connected peer stays open after the credential is promoted.
+			p.expires = time.Time{}
 		}
 		if err := s.store.RecordClientConnection(clientID, p.ip, time.Now(), false); err != nil {
 			s.mu.Unlock()
@@ -653,13 +662,8 @@ func (s *Server) upgrade(w http.ResponseWriter, r *http.Request, role protocol.R
 			s.byAgent[agentID] = map[string]*peer{}
 		}
 		s.byAgent[agentID][clientID] = p
-		if p.deviceType != protocol.DeviceTypeRobot {
-			if a := s.agents[agentID]; a != nil && a.directCapable {
-				s.sendDirect(a, p, protocol.P2P(protocol.P2PKindJoin, ""))
-				if s.directAvailable(a, p) {
-					s.sendDirect(p, p, protocol.P2P(protocol.P2PKindAvailable, ""))
-				}
-			}
+		if !p.pairingPending.Load() {
+			s.announceDirectClient(p)
 		}
 	}
 	s.mu.Unlock()
@@ -670,6 +674,19 @@ func (s *Server) upgrade(w http.ResponseWriter, r *http.Request, role protocol.R
 	}
 	go s.writePump(p)
 	s.readPump(p)
+}
+
+// Caller holds s.mu for reading or writing.
+func (s *Server) announceDirectClient(p *peer) {
+	if p.deviceType == protocol.DeviceTypeRobot {
+		return
+	}
+	if agent := s.agents[p.agentID]; agent != nil && agent.directCapable {
+		s.sendDirect(agent, p, protocol.P2P(protocol.P2PKindJoin, ""))
+		if s.directAvailable(agent, p) {
+			s.sendDirect(p, p, protocol.P2P(protocol.P2PKindAvailable, ""))
+		}
+	}
 }
 
 // send reports whether the envelope fits the wire limit. When a client
@@ -749,7 +766,7 @@ func (s *Server) readPump(p *peer) {
 		} else {
 			if s.clients[p.clientID] == p {
 				s.detachDirect(p)
-				if a := s.agents[p.agentID]; a != nil && a.directCapable {
+				if a := s.agents[p.agentID]; a != nil && a.directCapable && !p.pairingPending.Load() {
 					s.sendDirect(a, p, protocol.P2P(protocol.P2PKindLeave, ""))
 				}
 				delete(s.clients, p.clientID)
@@ -797,7 +814,7 @@ func (s *Server) readPump(p *peer) {
 			continue
 		}
 		if env.Type == protocol.TypeP2P {
-			if p.deviceType == protocol.DeviceTypeRobot {
+			if p.deviceType == protocol.DeviceTypeRobot || p.pairingPending.Load() {
 				continue
 			}
 			s.handleDirect(p, env)

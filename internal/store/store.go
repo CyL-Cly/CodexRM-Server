@@ -37,6 +37,7 @@ type AgentRecord struct {
 }
 
 type ClientRecord struct {
+	PairingRoute    string    `json:"-"` // Set only while an in-memory pairing attempt is pending.
 	Secure          bool      `json:"secure,omitempty"`
 	ClientID        string    `json:"clientId"`
 	Token           string    `json:"token"`
@@ -70,6 +71,7 @@ type Store struct {
 	public   bool
 	agents   map[string]*AgentRecord
 	clients  map[string]*ClientRecord
+	pending  map[string]*ClientRecord
 	pairings map[string]*PairingRecord
 }
 
@@ -129,6 +131,7 @@ func Open(path string) (*Store, error) {
 		path:     path,
 		agents:   map[string]*AgentRecord{},
 		clients:  map[string]*ClientRecord{},
+		pending:  map[string]*ClientRecord{},
 		pairings: map[string]*PairingRecord{},
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -458,17 +461,95 @@ func (s *Store) startPairing(agentID string, manual bool, prefix string) (*Pairi
 }
 
 func (s *Store) ClaimPairing(code, clientName, deviceType string, ip ...string) (*ClientRecord, *AgentRecord, error) {
-	return s.claimPairing(code, clientName, deviceType, false, ip...)
-}
-
-func (s *Store) ClaimSecureRoute(route, clientName, deviceType, ip string) (*ClientRecord, *AgentRecord, error) {
-	return s.claimPairing(route, clientName, deviceType, true, ip)
-}
-
-func (s *Store) claimPairing(code, clientName, deviceType string, secure bool, ip ...string) (*ClientRecord, *AgentRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
+	rec, agent, err := s.pairingForClaimLocked(code, false, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	client := newClient(rec, clientName, deviceType, now, ip...)
+	if err := s.commitPairingLocked(rec, client); err != nil {
+		return nil, nil, err
+	}
+	ccp, acp := *client, *agent
+	return &ccp, &acp, nil
+}
+
+// ReserveSecureRoute issues a short-lived credential for the handshake. Only
+// the owning Agent's confirmation can turn it into a paired client.
+func (s *Store) ReserveSecureRoute(route, clientName, deviceType, ip string) (*ClientRecord, *AgentRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	rec, agent, err := s.pairingForClaimLocked(route, true, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.prunePendingLocked(now)
+	if len(s.pending) >= 256 {
+		return nil, nil, ErrCapacity
+	}
+	attempts := 0
+	for _, pending := range s.pending {
+		if pending.PairingRoute == rec.PairingCode {
+			attempts++
+		}
+	}
+	if attempts >= 4 {
+		return nil, nil, ErrCapacity
+	}
+	client := newClient(rec, clientName, deviceType, now, ip)
+	client.Secure = true
+	client.PairingRoute = rec.PairingCode
+	client.ExpiresAt = now.Add(30 * time.Second)
+	if rec.ExpiresAt.Before(client.ExpiresAt) {
+		client.ExpiresAt = rec.ExpiresAt
+	}
+	s.pending[client.ClientID] = client
+	ccp, acp := *client, *agent
+	return &ccp, &acp, nil
+}
+
+func (s *Store) CompleteSecurePairing(agentID, clientID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	pending := s.pending[clientID]
+	if pending == nil || pending.AgentID != agentID {
+		return ErrUnauthorized
+	}
+	if !now.Before(pending.ExpiresAt) {
+		return ErrExpired
+	}
+	rec, _, err := s.pairingForClaimLocked(pending.PairingRoute, true, now)
+	if err != nil {
+		return err
+	}
+	client := *pending
+	client.PairingRoute = ""
+	client.ExpiresAt = time.Time{}
+	client.LastConnectedAt = now
+	if err := s.commitPairingLocked(rec, &client); err != nil {
+		return err
+	}
+	for id, other := range s.pending {
+		if other.PairingRoute == rec.PairingCode {
+			delete(s.pending, id)
+		}
+	}
+	return nil
+}
+
+func (s *Store) prunePendingLocked(now time.Time) {
+	for id, client := range s.pending {
+		if !now.Before(client.ExpiresAt) {
+			delete(s.pending, id)
+		}
+	}
+}
+
+func (s *Store) pairingForClaimLocked(code string, secure bool, now time.Time) (*PairingRecord, *AgentRecord, error) {
 	rec, ok := s.findPairingLocked(code)
 	if !ok || strings.HasPrefix(rec.PairingCode, "route_") != secure {
 		return nil, nil, ErrNotFound
@@ -476,7 +557,7 @@ func (s *Store) claimPairing(code, clientName, deviceType string, secure bool, i
 	if rec.Claimed {
 		return nil, nil, ErrAlreadyClaimed
 	}
-	if now.After(rec.ExpiresAt) {
+	if !now.Before(rec.ExpiresAt) {
 		return nil, nil, ErrExpired
 	}
 	a, ok := s.agents[rec.AgentID]
@@ -486,10 +567,11 @@ func (s *Store) claimPairing(code, clientName, deviceType string, secure bool, i
 	if s.public && len(s.clients) >= 8192 {
 		return nil, nil, ErrCapacity
 	}
-	claimed := *rec
-	claimed.Claimed = true
+	return rec, a, nil
+}
+
+func newClient(rec *PairingRecord, clientName, deviceType string, now time.Time, ip ...string) *ClientRecord {
 	client := &ClientRecord{
-		Secure:          secure,
 		ClientID:        "cli_" + uuid.NewString(),
 		Token:           randomToken(),
 		EnvironmentID:   rec.EnvironmentID,
@@ -502,20 +584,33 @@ func (s *Store) claimPairing(code, clientName, deviceType string, secure bool, i
 	if len(ip) > 0 {
 		client.LastIP = ip[0]
 	}
+	return client
+}
+
+func (s *Store) commitPairingLocked(rec *PairingRecord, client *ClientRecord) error {
+	claimed := *rec
+	claimed.Claimed = true
 	pairings := maps.Clone(s.pairings)
 	pairings[claimed.PairingCode] = &claimed
 	clients := maps.Clone(s.clients)
 	clients[client.ClientID] = client
 	if err := s.persistShapeLocked(persistShape{Agents: s.agents, Clients: clients, Pairings: pairings}); err != nil {
-		return nil, nil, err
+		return err
 	}
 	s.pairings, s.clients = pairings, clients
-	ccp := *client
-	acp := *a
-	return &ccp, &acp, nil
+	return nil
 }
 
 func (s *Store) AuthenticateClient(token string) (*ClientRecord, error) {
+	return s.authenticateClient(token, false)
+}
+
+// AuthenticateConnectingClient also accepts an unexpired handshake credential.
+func (s *Store) AuthenticateConnectingClient(token string) (*ClientRecord, error) {
+	return s.authenticateClient(token, true)
+}
+
+func (s *Store) authenticateClient(token string, allowPending bool) (*ClientRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, c := range s.clients {
@@ -528,6 +623,17 @@ func (s *Store) AuthenticateClient(token string) (*ClientRecord, error) {
 			}
 			cp := *c
 			return &cp, nil
+		}
+	}
+	if allowPending {
+		for _, c := range s.pending {
+			if c.Token == token {
+				if !time.Now().Before(c.ExpiresAt) {
+					return nil, ErrExpired
+				}
+				cp := *c
+				return &cp, nil
+			}
 		}
 	}
 	return nil, ErrUnauthorized
@@ -590,6 +696,12 @@ func (s *Store) findPairingLocked(code string) (*PairingRecord, bool) {
 func (s *Store) RevokeClient(token string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for id, c := range s.pending {
+		if c.Token == token {
+			delete(s.pending, id)
+			return nil
+		}
+	}
 	for id, c := range s.clients {
 		if c.Token == token {
 			clients := maps.Clone(s.clients)

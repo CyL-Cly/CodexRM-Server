@@ -1,6 +1,8 @@
 package server
 
 import (
+	"log"
+
 	"github.com/CyL-Cly/CodexRM-Server/protocol"
 	"github.com/CyL-Cly/CodexRM-Server/securechannel"
 )
@@ -13,6 +15,13 @@ func (s *Server) forwardSecure(p *peer, env protocol.Envelope) {
 	clean := protocol.Envelope{Type: protocol.TypeSecure, Secure: f}
 	if p.role == protocol.RoleClient {
 		if !p.secure || !validSecureClientFrame(f) {
+			return
+		}
+		if p.pairingPending.Load() {
+			if f.Step == protocol.SecureData || (f.Step == protocol.SecureHello && f.Route != p.pairingRoute) {
+				return
+			}
+		} else if f.Route != "" {
 			return
 		}
 		clean.ClientID = p.clientID
@@ -29,9 +38,31 @@ func (s *Server) forwardSecure(p *peer, env protocol.Envelope) {
 	defer s.mu.RUnlock()
 	c := s.clients[env.ClientID]
 	if s.agents[p.agentID] == p && c != nil && c.secure && c.agentID == p.agentID {
+		paired := false
+		if c.pairingPending.Load() {
+			switch f.Step {
+			case protocol.SecureReply:
+				if len(f.Data) != 80 {
+					return
+				}
+			case protocol.SecureConfirm:
+				if err := s.store.CompleteSecurePairing(p.agentID, c.clientID); err != nil {
+					log.Printf("complete secure pairing: %v", err)
+					c.close()
+					return
+				}
+				c.pairingPending.Store(false)
+				paired = true
+			default:
+				return
+			}
+		}
 		if !s.send(c, clean) {
 			// Noise records are ordered; losing a frame invalidates the channel.
 			c.close()
+		}
+		if paired {
+			s.announceDirectClient(c)
 		}
 	}
 }

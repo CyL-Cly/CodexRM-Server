@@ -221,8 +221,10 @@ func (s *Server) handleDirect(p *peer, env protocol.Envelope) {
 			p.lanCapable = sig.LAN
 			p.persistentDirectCapable = sig.Persistent
 			routing := protocol.P2P(protocol.P2PKindRouting, "")
-			for id := range s.byAgent[p.agentID] {
-				routing.Clients = append(routing.Clients, id)
+			for id, c := range s.byAgent[p.agentID] {
+				if !c.pairingPending.Load() {
+					routing.Clients = append(routing.Clients, id)
+				}
 			}
 			s.send(p, protocol.Envelope{Type: protocol.TypeP2P, P2P: routing})
 			for _, c := range s.byAgent[p.agentID] {

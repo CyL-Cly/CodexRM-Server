@@ -22,6 +22,10 @@ func (s *Store) RecordClientConnection(clientID, ip string, now time.Time, heart
 	defer s.mu.Unlock()
 	c, ok := s.clients[clientID]
 	if !ok {
+		if pending := s.pending[clientID]; pending != nil && now.Before(pending.ExpiresAt) {
+			pending.LastIP = ip
+			return nil
+		}
 		return ErrNotFound
 	}
 	if heartbeat && c.LastIP == ip && now.Sub(c.LastConnectedAt) < time.Minute {
@@ -43,6 +47,7 @@ func (s *Store) RecordClientConnection(clientID, ip string, now time.Time, heart
 func (s *Store) PruneInactiveClients(now time.Time, active map[string]bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.prunePendingLocked(now)
 	clients := maps.Clone(s.clients)
 	for id, c := range clients {
 		if !active[id] && clientInactive(c, now) {

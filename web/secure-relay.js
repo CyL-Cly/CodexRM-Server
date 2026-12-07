@@ -196,7 +196,7 @@ export function connectSecure(socket, client, secret, { route = '', onReady, onM
 export function verifyPairing(url, result, invitation) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url, ['codexrm', `codexrm.token.${result.token}`]);
-    const timer = setTimeout(() => finish(new Error('无法验证电脑 Agent，请确认它在线并重新生成配对码。')), 15000);
+    const timer = setTimeout(() => finish(new Error('无法验证电脑 Agent，请确认它在线后重试。')), 15000);
     const finish = (error, key) => {
       clearTimeout(timer);
       socket.onmessage = socket.onclose = socket.onerror = null;
@@ -213,6 +213,6 @@ export function verifyPairing(url, result, invitation) {
     socket.onmessage = event => {
       try { secure.consume(JSON.parse(event.data)); } catch (error) { finish(error); }
     };
-    socket.onclose = socket.onerror = () => finish(new Error('配对连接已断开，请重新生成配对码。'));
+    socket.onclose = socket.onerror = () => finish(new Error('配对连接已断开，请重试。'));
   });
 }

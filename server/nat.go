@@ -85,7 +85,7 @@ func (s *Server) handleNATDiagnostic(p *peer, env protocol.Envelope) {
 }
 
 func diagnosticPeerAlive(p *peer, now time.Time) bool {
-	if p == nil || (!p.expires.IsZero() && !now.Before(p.expires)) {
+	if p == nil || p.pairingPending.Load() || (!p.expires.IsZero() && !now.Before(p.expires)) {
 		return false
 	}
 	select {
