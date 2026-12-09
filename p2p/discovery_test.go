@@ -187,3 +187,40 @@ func TestClassifySequentialPortStep(t *testing.T) {
 		t.Fatalf("oversized step = %s %d", hint, step)
 	}
 }
+
+func TestObservedPortPoolRequiresCorroboratedSameEgressCluster(t *testing.T) {
+	query := func(dst, mapped string) discoveryQuery {
+		return discoveryQuery{dst: netip.MustParseAddrPort(dst), mapped: netip.MustParseAddrPort(mapped)}
+	}
+	first := query("192.0.2.1:3478", "203.0.113.10:40000")
+	second := query("192.0.2.2:3478", "203.0.113.10:40004")
+	third := query("192.0.2.3:3478", "203.0.113.10:40010")
+	secondEgress := query("192.0.2.3:3478", "203.0.113.11:40010")
+	far := query("192.0.2.4:3478", "203.0.113.10:55000")
+	verifier := third
+	verifier.verifier = true
+	duplicate := third
+	duplicate.dst = first.dst
+	oneSTUN := []discoveryQuery{first,
+		query("192.0.2.1:3479", "203.0.113.10:40004"),
+		query("192.0.2.1:3480", "203.0.113.10:40010")}
+	for _, tc := range []struct {
+		name      string
+		samples   []discoveryQuery
+		anchor    netip.AddrPort
+		low, high uint16
+	}{
+		{"unsorted and separate port pool", []discoveryQuery{far, third, first, second}, first.mapped, 40000, 40010},
+		{"far candidate does not inherit pool", []discoveryQuery{first, second, third, far}, far.mapped, 0, 0},
+		{"other egress does not corroborate pool", []discoveryQuery{first, second, secondEgress}, first.mapped, 0, 0},
+		{"ignore verifier", []discoveryQuery{first, second, verifier}, first.mapped, 0, 0},
+		{"ignore duplicate target", []discoveryQuery{first, second, duplicate}, first.mapped, 0, 0},
+		{"only one STUN IP", oneSTUN, first.mapped, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if low, high := observedPortPool(tc.samples, tc.anchor); low != tc.low || high != tc.high {
+				t.Fatalf("pool = %d-%d, want %d-%d", low, high, tc.low, tc.high)
+			}
+		})
+	}
+}

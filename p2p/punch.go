@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/CyL-Cly/CodexRM-Server/protocol"
@@ -91,8 +92,9 @@ func predictedTargets(exact []netip.AddrPort, step int) []netip.AddrPort {
 	return out
 }
 
-// Start with the observed step, then nearby ports, then other ports on the same addresses.
-func expandedTargets(exact []netip.AddrPort, step, budget int) []netip.AddrPort {
+// Keep the existing distinct-port budget. Hints reorder guesses on a
+// published candidate IP; they do not extend the budget or authorize a new IP.
+func expandedTargets(exact []netip.AddrPort, step, budget int, hints map[netip.AddrPort]protocol.P2PMappingHint) []netip.AddrPort {
 	seen := make(map[netip.AddrPort]bool, budget)
 	var out []netip.AddrPort
 	var ips []netip.Addr
@@ -115,8 +117,22 @@ func expandedTargets(exact []netip.AddrPort, step, budget int) []netip.AddrPort 
 	for _, a := range predictedTargets(exact, step) {
 		add(a)
 	}
-	// Leave room for randomized ports even with the smaller dual-NAT budget.
+	// Search compact pools first, round-robin by distance across candidates.
+	// Use the same slice of the budget as the generic neighborhood search.
 	nearLimit := budget - budget/4
+	for d := 1; d <= protocol.P2PMaxPortPoolSpan && len(seen) < nearLimit && len(hints) > 0; d++ {
+		for _, a := range exact {
+			h := hints[a]
+			if h.PoolLow == 0 || !canExpand(a.Addr()) {
+				continue
+			}
+			for _, port := range [...]int{int(a.Port()) + d, int(a.Port()) - d} {
+				if port >= int(h.PoolLow) && port <= int(h.PoolHigh) && len(seen) < nearLimit {
+					add(netip.AddrPortFrom(a.Addr(), uint16(port)))
+				}
+			}
+		}
+	}
 	for d := 1; d <= 64 && len(seen) < nearLimit; d++ {
 		for _, a := range exact {
 			if !canExpand(a.Addr()) {
@@ -160,8 +176,9 @@ func (s *Session) localHint(socket int) string {
 
 func (s *Session) plans(order []int, targets []netip.AddrPort, hints map[netip.AddrPort]protocol.P2PMappingHint, publicAfter time.Time, override time.Duration, budget int) []punchPlan {
 	type group struct {
-		ip   netip.Addr
-		hint protocol.P2PMappingHint
+		ip      netip.Addr
+		mapping string
+		step    int
 	}
 	grouped := make(map[group][]netip.AddrPort)
 	var groups []group
@@ -169,7 +186,8 @@ func (s *Session) plans(order []int, targets []netip.AddrPort, hints map[netip.A
 		if !canExpand(addr.Addr()) {
 			continue
 		}
-		g := group{addr.Addr(), hints[addr]}
+		hint := hints[addr]
+		g := group{addr.Addr(), hint.Mapping, hint.Step}
 		if len(grouped[g]) == 0 {
 			groups = append(groups, g)
 		}
@@ -182,19 +200,43 @@ func (s *Session) plans(order []int, targets []netip.AddrPort, hints map[netip.A
 		}
 		for _, g := range groups {
 			addrs := grouped[g]
-			st := punchStrategyFor(s.localHint(socket), g.hint.Mapping, !s.disableFullPunch, s.agent || s.dualNATPunch)
+			st := punchStrategyFor(s.localHint(socket), g.mapping, !s.disableFullPunch, s.agent || s.dualNATPunch)
 			var expanded []netip.AddrPort
 			if st.Predict {
-				expanded = predictedTargets(addrs, g.hint.Step)
+				expanded = predictedTargets(addrs, g.step)
+				// Preserve the linear strategy's set of ports, trying those in
+				// an observed pool ahead of extrapolations outside the pools.
+				var pools []protocol.P2PMappingHint
+				for _, a := range addrs {
+					if h := hints[a]; h.PoolLow != 0 && !slices.Contains(pools, h) {
+						pools = append(pools, h)
+					}
+				}
+				if len(pools) > 0 {
+					inPool := func(a netip.AddrPort) bool {
+						return slices.ContainsFunc(pools, func(h protocol.P2PMappingHint) bool {
+							return h.PoolLow <= a.Port() && a.Port() <= h.PoolHigh
+						})
+					}
+					slices.SortStableFunc(expanded, func(a, b netip.AddrPort) int {
+						if inPool(a) == inPool(b) {
+							return 0
+						}
+						if inPool(a) {
+							return -1
+						}
+						return 1
+					})
+				}
 			}
 			if st.Spray {
 				// Share the probing budget across source sockets and remote paths.
-				expanded = append(expanded, expandedTargets(addrs, 0, len(addrs)+max(1, budget/(len(groups)*len(order))))...)
+				expanded = append(expanded, expandedTargets(addrs, 0, len(addrs)+max(1, budget/(len(groups)*len(order))), hints)...)
 			}
 			if len(expanded) == 0 {
 				continue
 			}
-			wait := exactWindow(s.localHint(socket), g.hint.Mapping)
+			wait := exactWindow(s.localHint(socket), g.mapping)
 			if override > 0 {
 				wait = override
 			}
@@ -214,6 +256,8 @@ func (s *Session) punchPaths(ctx context.Context, targets, local []netip.AddrPor
 		packet[kind], expected[kind] = s.packet(role, kind), s.packet(other, kind)
 	}
 	var wg sync.WaitGroup
+	var received, rejected atomic.Uint64
+	var sent uint64 // Only the punch loop writes to the socket.
 	stop := make(chan struct{})
 	defer func() {
 		close(stop)
@@ -221,6 +265,9 @@ func (s *Session) punchPaths(ctx context.Context, targets, local []netip.AddrPor
 			_ = c.SetReadDeadline(time.Now())
 		}
 		wg.Wait()
+		s.stateMu.Lock()
+		s.report.Punch = PunchCounts{Sent: sent, Received: received.Load(), Rejected: rejected.Load()}
+		s.stateMu.Unlock()
 		for _, c := range s.sockets {
 			_ = c.SetReadDeadline(time.Time{})
 		}
@@ -248,12 +295,15 @@ func (s *Session) punchPaths(ctx context.Context, targets, local []netip.AddrPor
 				if err != nil {
 					return
 				}
+				received.Add(1) // Count before filtering so silence is distinguishable from rejection.
 				from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
 				if n != 38 || (!from.Addr().IsGlobalUnicast() && !from.Addr().IsLoopback()) {
+					rejected.Add(1)
 					continue
 				}
 				kind := buf[5]
 				if kind == 0 || kind > punchConfirm || !hmac.Equal(expected[kind], buf[:n]) {
+					rejected.Add(1)
 					continue
 				}
 				// The session MAC authenticates an otherwise unknown source. Its observed
@@ -276,7 +326,9 @@ func (s *Session) punchPaths(ctx context.Context, targets, local []netip.AddrPor
 		listen(i, s.sockets[i])
 	}
 	send := func(socket int, kind byte, dst netip.AddrPort) {
-		_, _ = s.sockets[socket].WriteToUDPAddrPort(packet[kind], dst)
+		if _, err := s.sockets[socket].WriteToUDPAddrPort(packet[kind], dst); err == nil {
+			sent++
+		}
 	}
 	pingAll := func(socket int, addrs []netip.AddrPort) {
 		for _, a := range addrs {

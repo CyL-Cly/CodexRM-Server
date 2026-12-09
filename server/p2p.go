@@ -364,13 +364,12 @@ func (s *Server) handleDirect(p *peer, env protocol.Envelope) {
 			if a.Addr() == p.directIP || verified {
 				forward.Candidates = append(forward.Candidates, a.String())
 				if a.Addr().Is4() {
-					hint := sig.PathMappings[a.String()]
-					mapping, step := protocol.NormalizeMapping(hint.Mapping, hint.Step)
-					if mapping != "" {
+					hint := protocol.NormalizeMappingHint(sig.PathMappings[a.String()], a.Port())
+					if hint.Mapping != "" {
 						if forward.PathMappings == nil {
 							forward.PathMappings = make(map[string]protocol.P2PMappingHint)
 						}
-						forward.PathMappings[a.String()] = protocol.P2PMappingHint{Mapping: mapping, Step: step}
+						forward.PathMappings[a.String()] = hint
 					}
 				}
 			}

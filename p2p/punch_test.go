@@ -18,7 +18,7 @@ func TestExpandedTargetsKeepsMultiplePublicIPs(t *testing.T) {
 	b := netip.MustParseAddrPort("203.0.113.2:65535")
 	private := netip.MustParseAddrPort("192.168.2.10:40000")
 	exact := []netip.AddrPort{a, b, private}
-	extra := expandedTargets(exact, 0, maxProbeTargets)
+	extra := expandedTargets(exact, 0, maxProbeTargets, nil)
 	if got := extra[0]; got != netip.MustParseAddrPort("203.0.113.1:40001") {
 		t.Fatalf("did not begin with the closest neighbor: %v", got)
 	}
@@ -36,14 +36,14 @@ func TestExpandedTargetsKeepsMultiplePublicIPs(t *testing.T) {
 	if !seenIP[a.Addr()] || !seenIP[b.Addr()] {
 		t.Fatalf("missing egress: %v", seenIP)
 	}
-	if got := expandedTargets([]netip.AddrPort{private, netip.MustParseAddrPort("100.64.1.1:40000")}, 0, maxProbeTargets); len(got) != 0 {
+	if got := expandedTargets([]netip.AddrPort{private, netip.MustParseAddrPort("100.64.1.1:40000")}, 0, maxProbeTargets, nil); len(got) != 0 {
 		t.Fatal("expanded non-public addresses")
 	}
 }
 
 func TestDualNATProbeBudget(t *testing.T) {
 	exact := []netip.AddrPort{netip.MustParseAddrPort("203.0.113.8:20000"), netip.MustParseAddrPort("192.168.1.8:20000")}
-	extra := expandedTargets(exact, 0, dualNATProbeTargets)
+	extra := expandedTargets(exact, 0, dualNATProbeTargets, nil)
 	if len(exact)+len(extra) != dualNATProbeTargets {
 		t.Fatalf("unexpected dual NAT target count: %d", len(exact)+len(extra))
 	}
@@ -61,7 +61,7 @@ func TestDualNATProbeBudget(t *testing.T) {
 
 func TestLinearStepPrecedesNeighborhood(t *testing.T) {
 	exact := netip.MustParseAddrPort("203.0.113.8:20000")
-	extra := expandedTargets([]netip.AddrPort{exact}, 4, maxProbeTargets)
+	extra := expandedTargets([]netip.AddrPort{exact}, 4, maxProbeTargets, nil)
 	if got := extra[0]; got != netip.MustParseAddrPort("203.0.113.8:20004") {
 		t.Fatalf("did not prioritize predicted port: %v", got)
 	}
@@ -208,5 +208,30 @@ func TestPunchLearnsAuthenticatedUnknownSource(t *testing.T) {
 		if r.addr != want {
 			t.Fatalf("selected address = %v, want %v", r.addr, want)
 		}
+	}
+}
+
+func TestObservedPoolReordersWithinExistingProbeBudget(t *testing.T) {
+	anchor := netip.MustParseAddrPort("203.0.113.8:40000")
+	other := netip.MustParseAddrPort("203.0.113.8:61000")
+	exact := []netip.AddrPort{anchor, other}
+	hints := map[netip.AddrPort]protocol.P2PMappingHint{
+		anchor: {Mapping: protocol.P2PMappingVaries, PoolLow: 40000, PoolHigh: 40010},
+	}
+	const budget = 16
+	baseline := expandedTargets(exact, 0, budget, nil)
+	ranked := expandedTargets(exact, 0, budget, hints)
+	if len(ranked) != len(baseline) || len(ranked)+len(exact) != budget {
+		t.Fatalf("changed probe budget: %d vs %d", len(ranked), len(baseline))
+	}
+	if ranked[1].Port() != 40002 || baseline[1].Port() != 39999 || ranked[9].Port() != 40010 {
+		t.Fatalf("unexpected ranking: %v", ranked)
+	}
+	seen := map[netip.AddrPort]bool{anchor: true, other: true}
+	for _, a := range ranked {
+		if seen[a] || a.Addr() != anchor.Addr() {
+			t.Fatalf("unexpected address: %v", a)
+		}
+		seen[a] = true
 	}
 }

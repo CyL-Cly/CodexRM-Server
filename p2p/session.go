@@ -50,6 +50,7 @@ type Session struct {
 
 	stateMu sync.Mutex
 	state   ConnState
+	report  AttemptReport
 }
 
 // State is the local establishment phase of this session.
@@ -68,8 +69,19 @@ func (s *Session) setState(next ConnState) {
 	s.stateMu.Unlock()
 }
 
+// AttemptReport returns a snapshot. After Connect returns it also retains
+// the last phase on failure, even if the connection later falls back to RM.
+func (s *Session) AttemptReport() AttemptReport {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.report
+}
+
 func (s *Session) fail(err error) error {
-	s.setState(ConnFailed)
+	s.stateMu.Lock()
+	s.report.Stage = s.state
+	s.state = ConnFailed
+	s.stateMu.Unlock()
 	return err
 }
 
@@ -163,8 +175,15 @@ func PrepareWithSources(ctx context.Context, agent bool, start protocol.P2PSigna
 			if q.mapped.Addr().Is4() {
 				raw := q.mapped.String()
 				hint := s.paths[i].hint
+				hint.PoolLow, hint.PoolHigh = observedPortPool(paths[i], q.mapped)
+				hint = protocol.NormalizeMappingHint(hint, q.mapped.Port())
 				if prev, exists := hints[raw]; exists && prev != hint {
-					hint = protocol.P2PMappingHint{}
+					// Do not merge endpoint evidence from different source sockets.
+					if prev.Mapping != hint.Mapping || prev.Step != hint.Step {
+						hint = protocol.P2PMappingHint{}
+					} else {
+						hint.PoolLow, hint.PoolHigh = 0, 0
+					}
 				}
 				hints[raw] = hint
 			}
@@ -410,7 +429,10 @@ func (s *Session) packet(role, kind byte) []byte {
 // Connect keeps the winning UDP socket across the authenticated probe and TLS handshake.
 // ready is the peer's authenticated RM signal. The Agent listens before sending its own.
 func (s *Session) Connect(ctx context.Context, offer protocol.P2PSignal, ready <-chan struct{}, signalReady func() error) (*Link, error) {
-	s.setState(ConnExchanging)
+	s.stateMu.Lock()
+	s.report = AttemptReport{}
+	s.state = ConnExchanging
+	s.stateMu.Unlock()
 	pin, err := hex.DecodeString(offer.Pin)
 	if err != nil || len(pin) != 32 || offer.ID != s.id || len(offer.Candidates) > protocol.P2PMaxCandidates || len(offer.Local) > protocol.P2PMaxCandidates {
 		return nil, s.fail(errors.New("invalid peer offer"))
@@ -441,8 +463,7 @@ func (s *Session) Connect(ctx context.Context, offer protocol.P2PSignal, ready <
 	for _, a := range targets {
 		hint := protocol.P2PMappingHint{Mapping: remoteMapping, Step: remoteStep}
 		if len(offer.PathMappings) > 0 {
-			hint = offer.PathMappings[a.String()]
-			hint.Mapping, hint.Step = protocol.NormalizeMapping(hint.Mapping, hint.Step)
+			hint = protocol.NormalizeMappingHint(offer.PathMappings[a.String()], a.Port())
 		}
 		hints[a] = hint
 		dualUnpredictable = dualUnpredictable && a.Addr().Is4() && hint.Mapping == protocol.P2PMappingVaries
@@ -519,11 +540,14 @@ func (s *Session) Connect(ctx context.Context, offer protocol.P2PSignal, ready <
 			return nil, s.fail(e)
 		}
 		defer ln.Close()
+		s.setState(ConnPeerReady)
 		if e = signalReady(); e != nil {
 			return nil, s.fail(e)
 		}
+		s.setState(ConnTransport)
 		link.conn, err = ln.Accept(ctx)
 	} else {
+		s.setState(ConnPeerReady)
 		if err = signalReady(); err != nil {
 			return nil, s.fail(err)
 		}
@@ -541,6 +565,7 @@ func (s *Session) Connect(ctx context.Context, offer protocol.P2PSignal, ready <
 				_, _ = c.WriteToUDPAddrPort(confirm, addr)
 			}
 		}
+		s.setState(ConnTransport)
 		link.conn, err = tr.Dial(ctx, net.UDPAddrFromAddrPort(addr), tlsConfig, qc)
 	}
 	if err != nil {
@@ -573,6 +598,9 @@ func (s *Session) Connect(ctx context.Context, offer protocol.P2PSignal, ready <
 	_ = link.stream.SetReadDeadline(time.Time{})
 	s.sockets[i] = nil // ownership transferred
 	success = true
-	s.setState(ConnConnected)
+	s.stateMu.Lock()
+	s.report.Stage = ConnConnected
+	s.state = ConnConnected
+	s.stateMu.Unlock()
 	return link, nil
 }

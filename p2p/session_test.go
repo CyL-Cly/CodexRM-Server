@@ -140,6 +140,11 @@ func TestDirectRacesCandidatesAndUsesAlternateSocketForQUIC(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	for _, side := range []*Session{agent, client} {
+		if report := side.AttemptReport(); report.Stage != ConnConnected || report.Punch.Received <= report.Punch.Rejected || report.Punch.Sent == 0 {
+			t.Fatalf("unexpected successful attempt report: %s", report)
+		}
+	}
 	if !DirectReady(agent.State()) || !DirectReady(client.State()) {
 		t.Fatalf("agent %s client %s, want connected", agent.State(), client.State())
 	}
@@ -188,5 +193,58 @@ func TestDisableFullPunchOmitsPredictedTargets(t *testing.T) {
 	plans := s.plans(s.rankedPaths(), []netip.AddrPort{linear}, hints, time.Now(), 0, dualNATProbeTargets)
 	if len(plans) != 0 {
 		t.Fatalf("expected no expansion plans, got %+v", plans)
+	}
+}
+
+func TestAttemptReportSeparatesSilenceRejectionAndUnconfirmedPath(t *testing.T) {
+	for _, tc := range []struct{ packet, want string }{
+		{"none", "punch_no_udp"},
+		{"invalid_mac", "punch_no_valid_udp"},
+		{"valid_ping", "punch_unconfirmed"},
+	} {
+		t.Run(tc.packet, func(t *testing.T) {
+			socket, addr := loopbackUDP(t)
+			peer, _ := loopbackUDP(t)
+			s := &Session{id: "test", agent: true, clientInitiated: true, sockets: []*net.UDPConn{socket}}
+			if tc.packet != "none" {
+				b := s.packet(1, punchPing)
+				if tc.packet == "invalid_mac" {
+					b[len(b)-1] ^= 1
+				}
+				if _, err := peer.WriteToUDPAddrPort(b, addr); err != nil {
+					t.Fatal(err)
+				}
+			}
+			offer := protocol.P2PSignal{ID: s.id, Pin: strings.Repeat("ab", 32)}
+			ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+			defer cancel()
+			if _, err := s.Connect(ctx, offer, nil, nil); !errors.Is(err, ErrUDPPunch) {
+				t.Fatalf("Connect = %v", err)
+			}
+			report := s.AttemptReport()
+			if report.FailureCode() != tc.want || s.State() != ConnFailed {
+				t.Fatalf("report = %s (%s), state %s", report, report.FailureCode(), s.State())
+			}
+			if tc.packet == "valid_ping" && report.Punch.Sent != 1 {
+				t.Fatalf("did not count the selection response: %s", report)
+			}
+			if strings.Contains(report.String(), addr.String()) {
+				t.Fatal("report exposed an address")
+			}
+		})
+	}
+}
+
+func TestAttemptReportSeparatesTransportStages(t *testing.T) {
+	for stage, want := range map[ConnState]string{
+		ConnPeerReady: "peer_ready", ConnTransport: "quic_handshake", ConnControl: "control_stream",
+	} {
+		s := &Session{}
+		s.setState(stage)
+		_ = s.fail(context.DeadlineExceeded)
+		s.MarkRelay()
+		if got := s.AttemptReport().FailureCode(); got != want {
+			t.Fatalf("stage %s reported %s, want %s", stage, got, want)
+		}
 	}
 }

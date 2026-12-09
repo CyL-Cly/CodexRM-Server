@@ -214,3 +214,47 @@ func classifyMapping(queries []discoveryQuery) (string, int) {
 	}
 	return protocol.P2PMappingLinear, step
 }
+
+// observedPortPool uses samples from exactly one discovery socket. Keep the
+// candidate's public egress separate, and split on gaps rather than treating
+// the full min/max envelope as a pool. Verifier responses authorize candidates
+// but are not evidence for the pool. Ambiguous/sparse observations carry no hint.
+func observedPortPool(queries []discoveryQuery, candidate netip.AddrPort) (uint16, uint16) {
+	if !canExpand(candidate.Addr()) {
+		return 0, 0
+	}
+	const maxGap = 8
+	type sample struct {
+		port uint16
+		dst  netip.AddrPort
+	}
+	var samples []sample
+	seen := make(map[netip.AddrPort]bool)
+	for _, q := range queries {
+		if !q.verifier && q.dst.IsValid() && !seen[q.dst] && q.mapped.Addr() == candidate.Addr() && q.mapped.Port() >= 1024 {
+			samples = append(samples, sample{q.mapped.Port(), q.dst})
+			seen[q.dst] = true
+		}
+	}
+	slices.SortFunc(samples, func(a, b sample) int { return int(a.port) - int(b.port) })
+	for len(samples) >= 3 {
+		end, ports := 1, 1
+		multiIP := false
+		for end < len(samples) && samples[end].port-samples[end-1].port <= maxGap {
+			if samples[end].port != samples[end-1].port {
+				ports++
+			}
+			multiIP = multiIP || samples[end].dst.Addr() != samples[0].dst.Addr()
+			end++
+		}
+		lo, hi := samples[0].port, samples[end-1].port
+		if lo <= candidate.Port() && candidate.Port() <= hi {
+			if ports >= 3 && multiIP && hi-lo <= protocol.P2PMaxPortPoolSpan {
+				return lo, hi
+			}
+			break
+		}
+		samples = samples[end:]
+	}
+	return 0, 0
+}

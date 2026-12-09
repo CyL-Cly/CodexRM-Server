@@ -15,8 +15,9 @@ const (
 	ConnOffering   ConnState = "offering"   // local offer is ready
 	ConnExchanging ConnState = "exchanging" // peer offer received
 	ConnPunching   ConnState = "punching"
-	ConnTransport  ConnState = "transport" // QUIC over the nominated UDP socket, TLS 1.3
-	ConnControl    ConnState = "control"   // first bidirectional stream + ControlMarker
+	ConnPeerReady  ConnState = "peer_ready" // RM ready signaling before the mobile side can dial.
+	ConnTransport  ConnState = "transport"  // QUIC over the nominated UDP socket, TLS 1.3
+	ConnControl    ConnState = "control"    // first bidirectional stream + ControlMarker
 	ConnConnected  ConnState = "connected"
 	ConnRelay      ConnState = "relay" // force-relay or later fallback to RM WebSocket
 	ConnFailed     ConnState = "failed"

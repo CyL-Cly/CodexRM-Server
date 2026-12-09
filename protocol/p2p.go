@@ -113,8 +113,25 @@ type P2PSignal struct {
 }
 
 type P2PMappingHint struct {
-	Mapping string `json:"mapping"`
-	Step    int    `json:"step,omitempty"`
+	Mapping  string `json:"mapping"`
+	Step     int    `json:"step,omitempty"`
+	PoolLow  uint16 `json:"poolLow,omitempty"` // Advisory, only within this candidate's IPv4 egress.
+	PoolHigh uint16 `json:"poolHigh,omitempty"`
+}
+
+const P2PMaxPortPoolSpan = 32
+
+// NormalizeMappingHint keeps a compact, non-privileged pool containing the
+// existing candidate. The pool neither authorizes a new IP nor replaces the
+// exact endpoint. Old peers can drop the optional fields safely.
+func NormalizeMappingHint(h P2PMappingHint, port uint16) P2PMappingHint {
+	h.Mapping, h.Step = NormalizeMapping(h.Mapping, h.Step)
+	if (h.Mapping != P2PMappingLinear && h.Mapping != P2PMappingVaries) ||
+		h.PoolLow < 1024 || h.PoolLow >= h.PoolHigh || port < h.PoolLow || port > h.PoolHigh ||
+		h.PoolHigh-h.PoolLow > P2PMaxPortPoolSpan {
+		h.PoolLow, h.PoolHigh = 0, 0
+	}
+	return h
 }
 
 func P2P(kind, id string) *P2PSignal {
