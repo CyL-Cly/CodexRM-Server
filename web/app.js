@@ -1,3 +1,5 @@
+import { renderChatMarkdown } from "./chat-markdown.js?v=20261209-1";
+
 const $ = (id) => document.getElementById(id);
 const paths = {
   menu: "M4 8h16M4 16h10",
@@ -1239,7 +1241,7 @@ function clientSocketURL() {
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   return url;
 }
-const secureRelayModule = () => import("./secure-relay.js?v=20261206-5");
+const secureRelayModule = () => import("./secure-relay.js?v=20261209-1");
 function connect({ reconnect = false } = {}) {
   if (state.backgroundSuspended && document.visibilityState === "hidden") return;
   state.backgroundSuspended = false;
@@ -2763,104 +2765,8 @@ function scrollBottom() {
   area.scrollTop = area.scrollHeight;
 }
 
-// A deliberately small renderer: escape first, allow only known Markdown tags
-// and http(s) links. No upstream HTML is inserted into the document.
-function inline(text, itemId) {
-  const stash = [];
-  const keep = (html) => {
-    stash.push(html);
-    return `\u0000${stash.length - 1}\u0000`;
-  };
-  let s = escapeHTML(String(text).replace(/\u0000/g, "").replace(
-    /\x60([^\x60]+)\x60|!\[([^\]]*)\]\((<[^>\n]+>|[^)\n]+)\)/g,
-    (match, code, label, source) => {
-      if (code !== undefined) return keep(`<code>${escapeHTML(code)}</code>`);
-      const image = historyImageHTML(source.replace(/^<|>$/g, ""), label, itemId);
-      return image ? keep(image) : match;
-    },
-  ));
-  s = s.replace(
-    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-    (_, label, url) =>
-      `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`,
-  );
-  s = s
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, "<em>$1</em>");
-  return s.replace(/\u0000(\d+)\u0000/g, (_, n) => stash[Number(n)]);
-}
 function markdown(text = "", itemId = "") {
-  let html = "";
-  // Fence parsing also handles a partially streamed, unclosed code block.
-  const lines = String(text).split("\n");
-  let code = false,
-    buffer = [],
-    paragraph = [],
-    list = null;
-  const flush = () => {
-    if (paragraph.length) {
-      html += `<p>${paragraph.map((line) => inline(line, itemId)).join("<br>")}</p>`;
-      paragraph = [];
-    }
-  };
-  const closeList = () => {
-    if (list) {
-      html += `</${list}>`;
-      list = null;
-    }
-  };
-  for (const line of lines) {
-    if (/^\s*```/.test(line)) {
-      flush();
-      closeList();
-      if (code) {
-        html += `<pre><code>${escapeHTML(buffer.join("\n"))}</code></pre>`;
-        buffer = [];
-      }
-      code = !code;
-      continue;
-    }
-    if (code) {
-      buffer.push(line);
-      continue;
-    }
-    if (!line.trim()) {
-      flush();
-      closeList();
-      continue;
-    }
-    const heading = line.match(/^(#{1,3})\s+(.+)/);
-    if (heading) {
-      flush();
-      closeList();
-      html += `<h${heading[1].length}>${inline(heading[2], itemId)}</h${heading[1].length}>`;
-      continue;
-    }
-    const li = line.match(/^\s*(?:([-*])|\d+[.)])\s+(.*)/);
-    if (li) {
-      flush();
-      const tag = li[1] ? "ul" : "ol";
-      if (list !== tag) {
-        closeList();
-        html += `<${tag}>`;
-        list = tag;
-      }
-      html += `<li>${inline(li[2], itemId)}</li>`;
-      continue;
-    }
-    if (line.startsWith("> ")) {
-      flush();
-      closeList();
-      html += `<blockquote>${inline(line.slice(2), itemId)}</blockquote>`;
-      continue;
-    }
-    closeList();
-    paragraph.push(line);
-  }
-  flush();
-  closeList();
-  if (code) html += `<pre><code>${escapeHTML(buffer.join("\n"))}</code></pre>`;
-  return html;
+  return renderChatMarkdown(text, itemId, historyImageHTML);
 }
 const asyncReplyStart = "<send_user_message_question_reply>";
 const asyncReplyEnd = "</send_user_message_question_reply>";
@@ -3326,6 +3232,18 @@ $("messages").addEventListener("click", async (event) => {
   if (answerButton) {
     const item = state.turns.flatMap((turn) => turn.items || []).find((entry) => entry.id === answerButton.dataset.answerQuestion);
     if (item) openAsyncQuestions(item);
+    return;
+  }
+  const codeButton = event.target.closest("[data-copy-code]");
+  if (codeButton) {
+    const code = codeButton.closest(".code-block")?.querySelector("pre > code");
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      toast("代码已复制");
+    } catch {
+      toast("当前浏览器无法直接复制，请选择代码复制");
+    }
     return;
   }
   const button = event.target.closest("[data-copy]");

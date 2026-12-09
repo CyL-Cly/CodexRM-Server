@@ -2,6 +2,8 @@
 
 中继、配对和认证、Web/PWA、Linux Server 更新器及 STUN 服务。`protocol/`、`p2p/`、`securechannel/`、`release/` 和 `updater/` 是 Agent 与 Android 共用的 Go 包；`server/` 也供 Agent 本机中继使用。Server 不依赖另外两个仓库。
 
+网页聊天支持 Markdown 表格、带语法高亮和独立复制按钮的代码块，以及 LaTeX 公式（行内用 `$…$` 或 `\(…\)`；独立公式用 `$$…$$` 或 `\[…\]`）。渲染模块随 Server 打包，不依赖第三方 CDN。修改 `build/chat-markdown/render.mjs` 后，运行 `npm --prefix build/chat-markdown ci` 和 `npm --prefix build/chat-markdown run build` 重新生成模块。
+
 ## 开发
 
 ```sh

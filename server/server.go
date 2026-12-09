@@ -161,7 +161,7 @@ var assetVersionPattern = regexp.MustCompile(`^\d{8}-\d+$`)
 
 func staticResponseHeaders(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
-	versionedAsset := path == "/app.js" || path == "/styles.css" || path == "/dsh-theme.css" || path == "/pwa.js" || path == "/theme.js" || path == "/secure-relay.js"
+	versionedAsset := path == "/app.js" || path == "/styles.css" || path == "/dsh-theme.css" || path == "/pwa.js" || path == "/theme.js" || path == "/secure-relay.js" || path == "/chat-markdown.js"
 	switch {
 	case strings.HasPrefix(path, "/api/"):
 		w.Header().Set("Cache-Control", "no-store")

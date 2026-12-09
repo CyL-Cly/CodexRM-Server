@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { renderChatMarkdown } from "./chat-markdown.js";
 
 // Run the shipped script with a small DOM double; browser QA covers layout.
 const fixtureRoute = "route_01234567-89ab-cdef-0123-456789abcdef";
@@ -118,7 +119,7 @@ function loadApp(storage = new Map(), hash = "", { hidden = false, webgl = null,
   const profiles = [];
   const history = { replaceState(_state, _title, url) { this.url = url; } };
   const context = vm.createContext({
-    document, localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    document, renderChatMarkdown, localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     sessionStorage: { getItem: (key) => session.get(key) ?? null, setItem: (key, value) => session.set(key, value), removeItem: (key) => session.delete(key) },
     window: { innerWidth: 1200, innerHeight: 800, addEventListener(type, listener) { windowListeners.set(type, listener); } },
     location: { origin: "http://localhost", href: `http://localhost/?keep=1${hash}`, protocol: "http:", pathname: "/", search: "?keep=1", hash },
@@ -142,7 +143,7 @@ function loadApp(storage = new Map(), hash = "", { hidden = false, webgl = null,
     async verifyPairing() { return "device-key"; },
     connectSecure() { return {}; },
   };
-  const appSource = readFileSync(new URL("app.js", import.meta.url), "utf8").replace(
+  const appSource = readFileSync(new URL("app.js", import.meta.url), "utf8").replace(/^import \{ renderChatMarkdown \} from [^\n]+\n/, "").replace(
     /const secureRelayModule = \(\) => import\([^\n]+\);/,
     "const secureRelayModule = async () => testSecureRelay;",
   );

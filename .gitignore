@@ -53,3 +53,4 @@ Thumbs.db
 /.qoder-input-images/
 .web-reverse-tool-dir
 .web-reverse-workspace-root
+/build/chat-markdown/node_modules/
